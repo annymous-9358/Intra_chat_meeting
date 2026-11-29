@@ -26,10 +26,8 @@ export default {
   async fetch(req, env, ctx) {
     const url = new URL(req.url);
     if (!url.pathname.startsWith('/api/')) return serveAsset(req, url);
-    const t0 = Date.now(), qs = [];                                  // time each D1 query (reported in Server-Timing)
-    const timed = { prepare: sql => { const st = env.DB.prepare(sql), wrap = st2 => new Proxy(st2, { get: (o, k) => k === 'bind' ? (...a) => wrap(o.bind(...a)) : ['first', 'all', 'run'].includes(k) ? async (...a) => { const t = Date.now(); try { return await o[k](...a); } finally { qs.push(Date.now() - t); } } : typeof o[k] === 'function' ? o[k].bind(o) : o[k] }); return wrap(st); },
-      batch: async b => { const t = Date.now(); try { return await env.DB.batch(b); } finally { qs.push(Date.now() - t); } } };
-    const res = await handle(req, d1Adapter(timed, env.FILES), {
+    const t0 = Date.now(), qs = [];                                  // each call to D1: [ms, statements] (reported in Server-Timing)
+    const res = await handle(req, d1Adapter(env.DB, env.FILES, { onQuery: (ms, n) => qs.push([ms, n]) }), {
       giphyKey: env.GIPHY_API_KEY,
       vapid: vapid(env),
       waitUntil: p => ctx.waitUntil(p),
@@ -37,11 +35,14 @@ export default {
       health: health(env),
       youtubeKey: clean(env.YOUTUBE_API_KEY),
       livekit: { url: env.LIVEKIT_URL, apiKey: env.LIVEKIT_API_KEY, apiSecret: env.LIVEKIT_API_SECRET },
-      maxWaitMs: 25_000,       // waiting costs no CPU on Workers, so hold polls open longer…
-      checkMs: 500,            // …and check D1 twice a second (about 2 reads per second per open app: well inside the free plan)
+      // A waiting poll checks D1 for changes; every check costs CPU time, and the free plan allows 10 ms per request.
+      // So: every half second for the first 2 s (quick replies feel instant), then every 1.5 s, for up to 15 s.
+      maxWaitMs: 15_000,
+      checkMs: 500,
+      slowCheckMs: 1_500,
     });
     const out = new Response(res.body, res);                       // how long the server spent (handy for checking speed)
-    out.headers.set('server-timing', `app;dur=${Date.now() - t0}, db;dur=${qs.reduce((x, y) => x + y, 0)};desc="${qs.length} queries"`);
+    out.headers.set('server-timing', `app;dur=${Date.now() - t0}, db;dur=${qs.reduce((x, [ms]) => x + ms, 0)};desc="${qs.length} calls, ${qs.reduce((x, [, n]) => x + n, 0)} queries"`);
     return out;
   },
   async scheduled(event, env, ctx) {
