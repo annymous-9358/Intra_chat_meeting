@@ -21,7 +21,13 @@
   try { const t = localStorage.getItem('ic-theme'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t;
     const st = localStorage.getItem('ic-style'); if (/^(glass|ios|material|brutal|neon|clay|minimal)$/.test(st || '')) document.documentElement.dataset.style = st; } catch {}
 </script>
-<link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="app.css" onerror="cssMissing()">
+<script>
+  // If the stylesheet didn't arrive (a network blip while the app updated), the page would show unstyled: reload once
+  function cssMissing() { try { if (sessionStorage.getItem('ic-css-retry')) return; sessionStorage.setItem('ic-css-retry', '1'); } catch { return; } location.reload(); }
+  addEventListener('load', () => { const s = [...document.styleSheets].find(x => /\/app\.css/.test(x.href || '')); let n = 0; try { n = s ? s.cssRules.length : 0; } catch { n = 1; }
+    if (!n) cssMissing(); else try { sessionStorage.removeItem('ic-css-retry'); } catch {} });
+</script>
 </head>
 <body>
   <!-- ============ Sign in / Create account ============ -->
