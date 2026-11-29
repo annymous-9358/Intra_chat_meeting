@@ -35,11 +35,12 @@ export default {
       health: health(env),
       youtubeKey: clean(env.YOUTUBE_API_KEY),
       livekit: { url: env.LIVEKIT_URL, apiKey: env.LIVEKIT_API_KEY, apiSecret: env.LIVEKIT_API_SECRET },
-      // A waiting poll checks D1 for changes; every check costs CPU time, and the free plan allows 10 ms per request.
-      // So: every half second for the first 2 s (quick replies feel instant), then every 1.5 s, for up to 15 s.
+      // A waiting poll wakes at once for changes made in this Worker instance; for changes made in another instance
+      // it checks D1, and every check costs CPU time (the free plan allows 10 ms per request). So it checks every
+      // second for the first 2 s, then every 3 s, for up to 15 s.
       maxWaitMs: 15_000,
-      checkMs: 500,
-      slowCheckMs: 1_500,
+      checkMs: 1_000,
+      slowCheckMs: 3_000,
     });
     const out = new Response(res.body, res);                       // how long the server spent (handy for checking speed)
     out.headers.set('server-timing', `app;dur=${Date.now() - t0}, db;dur=${qs.reduce((x, [ms]) => x + ms, 0)};desc="${qs.length} calls, ${qs.reduce((x, [, n]) => x + n, 0)} queries"`);
