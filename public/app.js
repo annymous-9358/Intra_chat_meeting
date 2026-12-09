@@ -124,6 +124,7 @@ let rooms = [], current = null;
 let since = '', version = '', seen = new Set(), pending = new Map(), replyTo = null;
 let receipts = [], acked = { delivered: '', read: '' }, openReceipts = new Set();
 let ctrl = null, pollTimer = null, polling = false, session = 0, failures = 0, lastTyping = 0, primed = 0;
+const BLANK_POSTER = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';   // no grey ▶ placeholder on Android
 const hub = { ws: null, room: null, live: false, again: false, tries: 0, ping: 0, retryT: 0, off: false };   // live updates (see hubConnect)   // primed: the session whose first poll has come back
 let group = null;                                    // info about the current group (null for #general)
 let lastRendered = null, unseenBelow = 0, presenceCache = [], roomsTimer = null;
@@ -5114,7 +5115,7 @@ async function funReplay(sid) {
 // the round bubble: tap to play with sound, tap again to pause; a ring shows progress
 function vnoteEl(m) {
   const box = el('div', 'vnote'); box.setAttribute('role', 'button'); box.setAttribute('aria-label', `Video message, ${Math.round(m.vnote.dur || 0)} seconds`);
-  const v = document.createElement('video'); v.src = (m.localUrl || m.vnote.url) + '#t=0.1'; v.playsInline = true; v.preload = 'metadata'; v.muted = true;
+  const v = document.createElement('video'); v.poster = BLANK_POSTER; v.src = (m.localUrl || m.vnote.url) + '#t=0.1'; v.playsInline = true; v.preload = 'metadata'; v.muted = true;
   const ring = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); ring.setAttribute('viewBox', '0 0 100 100'); ring.classList.add('vnote-ring');
   ring.innerHTML = '<circle cx="50" cy="50" r="48" pathLength="100"/>';
   const play = el('span', 'vnote-play'); play.innerHTML = svgFor('play');
@@ -5151,7 +5152,9 @@ async function openCamera(startMode = 'photo') {
   const room = current;
   let stream = null, front = false, mode = startMode, flash = false, rec = null, chunks = [], t0 = 0, timer = 0, closed = false;
   const o = el('div', 'cam'); o.setAttribute('role', 'dialog'); o.setAttribute('aria-label', 'Camera');
-  const live = document.createElement('video'); live.className = 'cam-live'; live.playsInline = true; live.muted = true; live.autoplay = true;
+  const live = document.createElement('video'); live.className = 'cam-live'; live.playsInline = true; live.muted = true; live.autoplay = true; live.poster = BLANK_POSTER;
+  const wait = el('div', 'cam-wait'); wait.append(el('span', 'spin'));            // until the picture is live
+  live.addEventListener('playing', () => o.classList.add('ready'));
   const flashFx = el('div', 'cam-flashfx');
   const top = el('div', 'cam-top');
   const btn = (cls, html, label) => { const b = el('button', cls); b.type = 'button'; b.innerHTML = html; b.setAttribute('aria-label', label); b.title = label; return b; };
@@ -5159,24 +5162,30 @@ async function openCamera(startMode = 'photo') {
   const pill = el('span', 'cam-time hidden', '0:00');
   top.append(closeB, pill, flashB);
   const bottom = el('div', 'cam-bottom');
-  const modes = el('div', 'cam-modes'); const mV = el('button', 'cam-mode', 'Video'), mP = el('button', 'cam-mode', 'Photo'); mV.type = mP.type = 'button'; modes.append(mV, mP);
+  const modes = el('div', 'cam-modes'); const mN = el('button', 'cam-mode', 'Video note'), mV = el('button', 'cam-mode', 'Video'), mP = el('button', 'cam-mode', 'Photo'); mN.type = mV.type = mP.type = 'button'; modes.append(mN, mV, mP);
   const row = el('div', 'cam-row');
   const galB = btn('cam-ic big', svgFor('image'), 'Gallery'), shutter = btn('cam-shutter', '<i></i>', 'Take photo'), flipB = btn('cam-ic big', svgFor('flip'), 'Switch camera');
   row.append(galB, shutter, flipB); bottom.append(modes, row);
   const hint = el('div', 'cam-hint', 'Tap for photo');
   const pick = document.createElement('input'); pick.type = 'file'; pick.accept = 'image/*,video/*'; pick.hidden = true;
-  o.append(live, flashFx, top, hint, bottom, pick); document.body.append(o);
+  const edge = el('div', 'cam-edge');                                                 // front "flash": a ring light around the screen
+  o.append(live, wait, edge, flashFx, top, hint, bottom, pick); document.body.append(o);
   const layer = pushLayer(() => close(true));
   const paintMode = () => {
-    mV.classList.toggle('on', mode === 'video'); mP.classList.toggle('on', mode === 'photo'); o.dataset.mode = mode;
-    shutter.setAttribute('aria-label', mode === 'video' ? 'Record video' : 'Take photo'); hint.textContent = mode === 'video' ? 'Tap to record · up to a minute' : 'Tap for photo';
+    mN.classList.toggle('on', mode === 'note'); mV.classList.toggle('on', mode === 'video'); mP.classList.toggle('on', mode === 'photo'); o.dataset.mode = mode;
+    shutter.setAttribute('aria-label', mode === 'photo' ? 'Take photo' : mode === 'note' ? 'Record a video note' : 'Record video');
+    hint.textContent = mode === 'photo' ? 'Tap for photo' : mode === 'note' ? 'Tap to record a round video note' : 'Tap to record · up to a minute';
   };
-  const paintFlash = () => { flashB.innerHTML = flash ? ICON_BOLT : ICON_BOLT_OFF; flashB.classList.toggle('on', flash); flashB.setAttribute('aria-label', flash ? 'Flash on' : 'Flash off'); flashB.title = flashB.getAttribute('aria-label'); };
+  // flash: the torch on the back camera; on the front camera a ring light around the screen (and a white flash for photos)
+  const paintFlash = () => {
+    flashB.innerHTML = flash ? ICON_BOLT : ICON_BOLT_OFF; flashB.classList.toggle('on', flash); flashB.setAttribute('aria-label', flash ? 'Flash on' : 'Flash off'); flashB.title = flashB.getAttribute('aria-label');
+    o.classList.toggle('edge-light', flash && front);
+  };
   async function start() {
     stream?.getTracks().forEach(t => t.stop());
     try { stream = await camStream(front, true); } catch { try { stream = await camStream(front, false); } catch { toast('Allow the camera for Intra Chat'); return close(); } }
     if (closed) return stream.getTracks().forEach(t => t.stop());
-    live.srcObject = stream; live.classList.toggle('mirror', front); live.play().catch(() => {});
+    o.classList.remove('ready'); live.srcObject = stream; live.classList.toggle('mirror', front); live.play().catch(() => {}); paintFlash();
   }
   function close(fromBack) {
     if (closed) return; closed = true; clearInterval(timer);
@@ -5202,19 +5211,21 @@ async function openCamera(startMode = 'photo') {
       clearInterval(timer); o.classList.remove('recording'); pill.classList.add('hidden'); if (flash && !front) camTorch(stream, false);
       if (closed) return;
       const blob = new Blob(chunks, { type: (rec.mimeType || mime || 'video/webm').split(';')[0] });
-      preview({ blob, kind: 'video', w: live.videoWidth, h: live.videoHeight, dur: Math.round((Date.now() - t0) / 100) / 10, mirror: front });
+      preview({ blob, kind: mode === 'note' ? 'note' : 'video', w: live.videoWidth, h: live.videoHeight, dur: Math.round((Date.now() - t0) / 100) / 10, mirror: front });
     };
     if (flash && !front) camTorch(stream, true);
     rec.start(250); t0 = Date.now(); o.classList.add('recording'); pill.classList.remove('hidden');
     timer = setInterval(() => { const s = (Date.now() - t0) / 1000; pill.textContent = fmtDur(s); if (s >= CAM_MAX_S) rec.stop(); }, 250);
   }
   shutter.onclick = () => { if (mode === 'photo') return takePhoto(); if (rec?.state === 'recording') return rec.stop(); startVideo(); };
-  mV.onclick = () => { if (rec?.state !== 'recording') { mode = 'video'; paintMode(); } };
-  mP.onclick = () => { if (rec?.state !== 'recording') { mode = 'photo'; paintMode(); } };
+  const MODES = ['note', 'video', 'photo'];
+  const setMode = m => { if (rec?.state === 'recording') return; mode = m; paintMode(); };
+  mN.onclick = () => setMode('note'); mV.onclick = () => setMode('video'); mP.onclick = () => setMode('photo');
   // swipe left / right on the viewfinder switches the mode
-  let sx = null; live.onpointerdown = e => { sx = e.clientX; }; live.onpointerup = e => { if (sx !== null && Math.abs(e.clientX - sx) > 60 && rec?.state !== 'recording') { mode = e.clientX < sx ? 'photo' : 'video'; paintMode(); } sx = null; };
+  let sx = null; o.onpointerdown = e => { if (e.target === live || e.target === o) sx = e.clientX; };
+  o.onpointerup = e => { if (sx !== null && Math.abs(e.clientX - sx) > 60) { const i = MODES.indexOf(mode) + (e.clientX < sx ? 1 : -1); if (MODES[i]) setMode(MODES[i]); } sx = null; };
   flipB.onclick = () => { if (rec?.state === 'recording') return; front = !front; start(); };
-  flashB.onclick = () => { flash = !flash; paintFlash(); if (flash && !front && !camCanTorch(stream)) toast('This camera has no flash — the screen will light up for selfies'); };
+  flashB.onclick = () => { flash = !flash; paintFlash(); if (flash && !front && !camCanTorch(stream)) toast('This camera has no torch'); };
   closeB.onclick = () => close();
   galB.onclick = () => pick.click();
   pick.onchange = async () => {
@@ -5235,7 +5246,7 @@ async function openCamera(startMode = 'photo') {
   function preview(item) {
     const pv = el('div', 'cam-preview'); const url = URL.createObjectURL(item.blob);
     let media;
-    if (item.kind === 'video') { media = document.createElement('video'); media.src = url; media.playsInline = true; media.autoplay = true; media.loop = true; media.controls = false; media.onclick = () => media.paused ? media.play() : media.pause(); }
+    if (item.kind === 'video' || item.kind === 'note') { media = document.createElement('video'); media.poster = BLANK_POSTER; media.src = url; media.playsInline = true; media.autoplay = true; media.loop = true; media.controls = false; media.onclick = () => media.paused ? media.play() : media.pause(); if (item.kind === 'note') pv.classList.add('note'); }
     else { media = document.createElement('img'); media.src = url; media.alt = 'Photo to send'; }
     media.className = 'cam-media';
     const ptop = el('div', 'cam-top'); const back = btn('cam-ic', svgFor('x'), 'Discard'); ptop.append(back);
@@ -5244,15 +5255,19 @@ async function openCamera(startMode = 'photo') {
     const cap = el('input', 'cam-caption'); cap.placeholder = 'Add a caption…'; cap.maxLength = 1000; cap.setAttribute('aria-label', 'Caption');
     const go = el('button', 'cam-go'); go.type = 'submit'; go.innerHTML = svgFor('send'); go.setAttribute('aria-label', 'Send');
     bar.append(once, cap, go);
+    if (item.kind === 'note') cap.classList.add('hidden');                         // a video note has no caption
     pv.append(media, ptop, bar); o.append(pv);
     once.onclick = () => { const on = once.getAttribute('aria-pressed') !== 'true'; once.setAttribute('aria-pressed', String(on)); once.classList.toggle('on', on); cap.disabled = on; cap.placeholder = on ? 'View once — no caption' : 'Add a caption…'; if (on) cap.value = ''; toast(on ? 'View once: they can open it one time' : 'View once off'); };
     back.onclick = () => { URL.revokeObjectURL(url); pv.remove(); };
     bar.onsubmit = async e => {
       e.preventDefault(); go.disabled = true;
       const caption = cap.value.trim(), isOnce = once.getAttribute('aria-pressed') === 'true';
-      close(); toast(item.kind === 'video' ? 'Sending video…' : 'Sending photo…');
+      close(); toast(item.kind === 'photo' ? 'Sending photo…' : item.kind === 'note' ? 'Sending video note…' : 'Sending video…');
       try {
-        if (item.kind === 'video') {
+        if (item.kind === 'note') {
+          const u = await upload(new File([item.blob], 'video-note.' + (item.blob.type.includes('mp4') ? 'mp4' : 'webm'), { type: item.blob.type || 'video/webm' }), 'video', room);
+          await api('send', { room, vnote: { url: u, dur: item.dur }, once: isOnce || undefined });
+        } else if (item.kind === 'video') {
           const u = await upload(new File([item.blob], 'video.' + (item.blob.type.includes('mp4') ? 'mp4' : 'webm'), { type: item.blob.type || 'video/webm' }), 'video', room);
           await api('send', { room, text: isOnce ? '' : caption, video: { url: u, w: item.w, h: item.h, dur: item.dur }, once: isOnce || undefined });
         } else {
@@ -5270,7 +5285,7 @@ async function openCamera(startMode = 'photo') {
 function videoBubble(m) {
   const box = el('div', 'vid'); const w = m.video.w || 9, h = m.video.h || 16;
   box.style.aspectRatio = `${w} / ${Math.min(h, w * 1.6)}`;
-  const v = document.createElement('video'); v.src = m.video.url + '#t=0.1'; v.preload = 'metadata'; v.muted = true; v.playsInline = true;
+  const v = document.createElement('video'); v.poster = BLANK_POSTER; v.src = m.video.url + '#t=0.1'; v.preload = 'metadata'; v.muted = true; v.playsInline = true;
   const play = el('span', 'vnote-play'); play.innerHTML = svgFor('play');
   const d = el('span', 'vid-dur'); d.append(icoEl('video'), fmtDur(m.video.dur || 0));
   box.append(v, play, d); box.onclick = e => { e.stopPropagation(); playVideo(m.video.url); };
@@ -5281,7 +5296,7 @@ function playVideo(url) {
   const o = el('div', 'once-viewer vid-viewer'); o.setAttribute('role', 'dialog'); o.setAttribute('aria-label', 'Video');
   const top = el('div', 'once-top'); top.append(el('small', null, ''));
   const x = el('button', 'icon-btn'); x.type = 'button'; x.innerHTML = svgFor('x'); x.setAttribute('aria-label', 'Close'); top.append(x);
-  const v = document.createElement('video'); v.src = url; v.controls = true; v.autoplay = true; v.playsInline = true;
+  const v = document.createElement('video'); v.poster = BLANK_POSTER; v.src = url; v.controls = true; v.autoplay = true; v.playsInline = true;
   o.append(top, v); document.body.append(o);
   const layer = pushLayer(() => close(true));
   function close(fromBack) { v.pause(); v.removeAttribute('src'); o.remove(); if (!fromBack) dropLayer(layer); }
@@ -5289,33 +5304,41 @@ function playVideo(url) {
 }
 // Press and hold the camera icon: a round video note, recorded while you hold
 function bindVnoteHold(btn) {
-  let state = null;              // { o, stream, rec, chunks, t0, timer, locked, x0, y0, front, pointer, cancelled }
+  let state = null;              // { o, stream, rec, chunks, t0, timer, locked, x0, y0, front, cancelled }
   let downAt = 0, holdT = 0;
-  btn.addEventListener('pointerdown', e => {
-    if (e.button !== 0 && e.pointerType === 'mouse') return;
-    downAt = Date.now(); btn.setPointerCapture(e.pointerId);
-    holdT = setTimeout(() => startNote(e), 260);
-  });
-  btn.addEventListener('pointermove', e => {
+  // the same steps for a finger (touch events) and a mouse / pen (pointer events)
+  const press = (x, y) => { downAt = Date.now(); holdT = setTimeout(() => startNote({ clientX: x, clientY: y }), 260); };
+  const drag = (x, y) => {
     if (!state || state.locked) return;
-    const dx = e.clientX - state.x0, dy = e.clientY - state.y0;
+    const dx = x - state.x0, dy = y - state.y0;
     state.o.style.setProperty('--dx', Math.min(0, dx) + 'px'); state.o.style.setProperty('--dy', Math.min(0, dy) + 'px');
-    if (dx < -110) cancelNote();
-    else if (dy < -90) lockNote();
-  });
-  const up = () => {
+    if (dx < -110) cancelNote(); else if (dy < -90) lockNote();
+  };
+  const release = () => {
     clearTimeout(holdT);
     if (!state) { if (Date.now() - downAt < 260) openCamera('photo'); return; }      // a tap opens the camera
     if (!state.locked) finishNote(true);
   };
-  btn.addEventListener('pointerup', up); btn.addEventListener('pointercancel', () => { clearTimeout(holdT); if (state && !state.locked) cancelNote(); });
+  // the system took the touch away (a permission prompt, a gesture…): keep recording, hands-free — never throw it away
+  const interrupted = () => { clearTimeout(holdT); if (state && !state.locked) lockNote(); };
+  // Touch: claim the touch from the start, so Android doesn't turn the hold into a long-press (menu / selection) and cancel it
+  btn.addEventListener('touchstart', e => { e.preventDefault(); const t = e.changedTouches[0]; press(t.clientX, t.clientY); }, { passive: false });
+  btn.addEventListener('touchmove', e => { e.preventDefault(); const t = e.changedTouches[0]; drag(t.clientX, t.clientY); }, { passive: false });
+  btn.addEventListener('touchend', e => { e.preventDefault(); release(); }, { passive: false });
+  btn.addEventListener('touchcancel', interrupted);
+  // Mouse / pen (a finger's pointer events say "touch" — those are handled above)
+  btn.addEventListener('pointerdown', e => { if (e.pointerType === 'touch' || (e.button !== 0 && e.pointerType === 'mouse')) return; btn.setPointerCapture(e.pointerId); press(e.clientX, e.clientY); });
+  btn.addEventListener('pointermove', e => { if (e.pointerType !== 'touch') drag(e.clientX, e.clientY); });
+  btn.addEventListener('pointerup', e => { if (e.pointerType !== 'touch') release(); });
+  btn.addEventListener('pointercancel', e => { if (e.pointerType !== 'touch') interrupted(); });
+  btn.addEventListener('contextmenu', e => e.preventDefault());
   btn.onclick = e => e.preventDefault();
   async function startNote(e) {
     if (!current || !navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) return toast('Video messages aren’t supported here');
     navigator.vibrate?.(20);
     const o = el('div', 'qv'); o.setAttribute('role', 'dialog'); o.setAttribute('aria-label', 'Recording a video message');
     const pill = el('span', 'qv-time', '0:00');
-    const view = el('div', 'qv-view'); const v = document.createElement('video'); v.playsInline = true; v.muted = true; v.autoplay = true; v.className = 'mirror';
+    const view = el('div', 'qv-view'); const v = document.createElement('video'); v.playsInline = true; v.muted = true; v.autoplay = true; v.className = 'mirror'; v.poster = BLANK_POSTER;
     const ring = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); ring.setAttribute('viewBox', '0 0 100 100'); ring.classList.add('vnote-ring', 'rec'); ring.innerHTML = '<circle cx="50" cy="50" r="49" pathLength="100"/>';
     view.append(v, ring);
     const flip = el('button', 'qv-flip'); flip.type = 'button'; flip.innerHTML = svgFor('flip'); flip.setAttribute('aria-label', 'Switch camera');

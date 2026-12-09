@@ -2095,13 +2095,9 @@ dialog.ai-live .ai-line.typing { opacity: .6; }
 .list-bar .privacy-btn.on, :root[data-style="ios"] .privacy-btn.on, :root[data-style="glass"] .privacy-btn.on, :root[data-style="minimal"] .privacy-btn.on, :root[data-style="material"] .privacy-btn.on, :root[data-style="clay"] .privacy-btn.on { background: var(--brand-soft); color: var(--brand-strong, var(--brand)); box-shadow: none; }
 
 /* Photos & GIFs like WhatsApp: edge to edge, rounded, no frame; the time sits on the picture */
-.msg.photo-only { padding: 0; border: 0 !important; border-radius: 14px !important; background: transparent; }
 .msg.photo-only::before { display: none; }
-.msg.photo-only .gif { display: block; margin: 0; border-radius: inherit; max-width: min(280px, 72vw); }
 .msg.photo-only .foot { position: absolute; right: 6px; bottom: 6px; top: auto; float: none; margin: 0; padding: 1px 7px; border-radius: 999px; background: rgba(0, 0, 0, .45); color: #fff; }
 .msg.photo-only .foot svg { color: #fff; stroke: #fff; }
-.msg.photo-top .gif { display: block; width: calc(100% + 17px); max-width: none; margin: -6px -8px 6px -9px; border-radius: var(--radius) var(--radius) 0 0; }
-.msg.mine.photo-top .gif { border-top-right-radius: 0; } .msg:not(.mine).photo-top .gif { border-top-left-radius: 0; }
 
 /* Round video messages */
 .msg.vnote-msg { background: transparent !important; box-shadow: none !important; border: 0 !important; padding: 0; }
@@ -2144,7 +2140,6 @@ dialog.ai-live .ai-line.typing { opacity: .6; }
 
 /* Videos in the chat (camera / gallery): a still with play and length, edge to edge like photos */
 .vid { position: relative; width: min(260px, 66vw); max-height: 380px; border-radius: inherit; overflow: hidden; background: #000; cursor: pointer; }
-.msg.photo-only .vid { border-radius: 14px; } .msg.photo-top .vid { width: calc(100% + 17px); margin: -6px -8px 6px -9px; border-radius: var(--radius) var(--radius) 0 0; }
 .vid video { width: 100%; height: 100%; object-fit: cover; display: block; }
 .vid-dur { position: absolute; left: 8px; bottom: 8px; display: inline-flex; align-items: center; gap: 4px; padding: 1px 7px; border-radius: 999px; background: rgba(0, 0, 0, .45); color: #fff; font-size: 11.5px; font-weight: 600; }
 .vid-dur .ic svg { width: 13px; height: 13px; }
@@ -2207,3 +2202,36 @@ dialog.ai-live .ai-line.typing { opacity: .6; }
 :root[data-style="ios"] .chat-head .avatar { width: 32px; height: 32px; font-size: 12px; }
 :root[data-style="ios"] .chat-head .bar-title strong { font-size: 12px; line-height: 1.15; }
 :root[data-style="ios"] .chat-head .bar-title small { font-size: 10px; line-height: 1.1; }
+#vnoteBtn { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; touch-action: none; }
+
+
+/* Photos & videos, the same in every style (like WhatsApp): no frame. With a caption the picture fills the bubble's
+   width with the bubble's own top corners, and the caption + time sit below; without one, the picture is the bubble. */
+.msg.photo-only, .msg.photo-top { padding: 0 !important; width: min(280px, 72vw); }
+.msg.photo-only { border: 0 !important; border-radius: 16px !important; background: transparent; box-shadow: 0 1px 2px rgba(0, 0, 0, .18); }
+.msg.photo-only::before { display: none; }
+.msg.photo-only > .gif, .msg.photo-only > .vid, .msg.photo-top > .gif, .msg.photo-top > .vid { display: block; width: 100%; max-width: none; height: auto; margin: 0 !important; border-radius: inherit; }
+.msg.photo-top > .gif, .msg.photo-top > .vid { border-bottom-left-radius: 0 !important; border-bottom-right-radius: 0 !important; }
+.msg.photo-only > .gif, .msg.photo-only > .vid { border-radius: 16px; }
+.msg.photo-top > .body { display: block; padding: 7px 10px 0; }
+.msg.photo-top > .foot { float: none; display: flex; justify-content: flex-end; margin: 2px 10px 6px; top: 0; }
+.msg.photo-top > .who { padding: 6px 10px 4px; }          /* (group chats show the name; 1:1 chats hide it as usual) */
+.msg.photo-top > .reacts, .msg.photo-only > .reacts { bottom: -15px; }
+
+/* Camera: black with a spinner until the picture is live (no grey placeholder), then it fades in */
+.cam-live { opacity: 0; transition: opacity .25s ease; }
+.cam.ready .cam-live { opacity: 1; }
+.cam-wait { position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none; }
+.cam.ready .cam-wait { display: none; }
+.cam-wait .spin { border-color: rgba(255, 255, 255, .25); border-top-color: #fff; }
+/* front-camera "flash": a soft ring light around the screen that lights your face */
+.cam-edge { position: absolute; inset: 0; pointer-events: none; z-index: 1; opacity: 0; transition: opacity .2s ease;
+  box-shadow: inset 0 0 0 26px #fff, inset 0 0 60px 40px rgba(255, 250, 235, .95); border-radius: 0; }
+.cam.edge-light .cam-edge { opacity: 1; }
+/* Video note mode: a round viewfinder */
+.cam[data-mode="note"] .cam-live { clip-path: circle(min(41vw, 190px) at 50% 44%); }
+.cam[data-mode="note"]::before { content: ""; position: absolute; left: 50%; top: 44%; width: min(82vw, 380px); aspect-ratio: 1; transform: translate(-50%, -50%); border-radius: 50%; box-shadow: 0 0 0 3px rgba(255, 255, 255, .55); z-index: 1; pointer-events: none; }
+.cam[data-mode="note"] .cam-shutter i { background: #e5484d; }
+.cam-modes { gap: 4px; }
+.cam-mode { padding: 6px 12px; font-size: 13.5px; }
+.cam-preview.note .cam-media { width: min(80vw, 360px); aspect-ratio: 1; border-radius: 50%; object-fit: cover; }

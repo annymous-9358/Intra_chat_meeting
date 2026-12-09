@@ -16,16 +16,30 @@ run(async browser => {
   await A.click('#vnoteBtn'); await A.waitForSelector('.cam .cam-shutter'); await A.waitForTimeout(1200);
   expect(await A.locator('.cam-mode.on').innerText() === 'Photo' && await count('.cam [aria-label="Gallery"]') === 1 && await count('.cam [aria-label="Switch camera"]') === 1 && await count('.cam [aria-label="Flash off"]') === 1, 'tap opens the camera: Photo / Video, gallery, flip and flash');
   await A.screenshot({ path: OUT + '/camera.png' });
-  await A.click('.cam [aria-label="Flash off"]'); expect(await count('.cam [aria-label="Flash on"]') === 1, 'flash turns on');
+  expect(await count('.cam.ready') === 1 && await A.evaluate(() => document.querySelector('.cam-live').poster.startsWith('data:')), 'the picture fades in once the camera is live (no grey placeholder before)');
+  await A.click('.cam [aria-label="Switch camera"]'); await A.waitForTimeout(800);
+  await A.click('.cam [aria-label="Flash off"]'); expect(await count('.cam.edge-light') === 1, 'front camera + flash: a ring light around the screen');
+  await A.click('.cam [aria-label="Switch camera"]'); await A.waitForTimeout(800);
+  expect(await count('.cam [aria-label="Flash on"]') === 1 && await count('.cam.edge-light') === 0, 'back camera: flash = the torch (no ring light)');
   await A.click('.cam-shutter'); await A.waitForSelector('.cam-preview img');
   expect(await count('.cam-preview .cam-once') === 1 && await count('.cam-preview .cam-caption') === 1, 'after the shot: a preview with a caption and view once');
   await A.fill('.cam-caption', 'Hello from the camera'); await A.click('.cam-go');
   await A.waitForSelector('.msg.photo-top .gif', { timeout: 15000 });
   expect((await A.locator('.msg.photo-top').last().innerText()).includes('Hello from the camera'), 'the photo arrives with its caption, picture flush at the top');
 
+  // Video note mode in the camera: round viewfinder, sent as a round video
+  const notes0 = await count('.msg.vnote-msg');
+  await A.click('#vnoteBtn'); await A.waitForSelector('.cam.ready', { timeout: 10000 });
+  expect((await A.locator('.cam-mode').allTextContents()).join('|') === 'Video note|Video|Photo', 'the camera has Video note, Video and Photo');
+  await A.click('.cam-mode:has-text("Video note")'); expect(await A.getAttribute('.cam', 'data-mode') === 'note', 'Video note: a round viewfinder');
+  await A.click('.cam-shutter'); await A.waitForTimeout(1500); await A.click('.cam-shutter'); await A.waitForSelector('.cam-preview.note video');
+  expect(!(await A.isVisible('.cam-caption')), 'its preview is round, without a caption');
+  await A.click('.cam-go'); await A.waitForFunction(n => document.querySelectorAll('.msg.vnote-msg').length > n, notes0, { timeout: 20000 });
+  expect(true, 'it arrives as a round video');
+
   // video mode
   await A.click('#vnoteBtn'); await A.waitForSelector('.cam .cam-shutter'); await A.waitForTimeout(1000);
-  await A.click('.cam-mode:has-text("Video")'); expect(await A.getAttribute('.cam', 'data-mode') === 'video', 'switch to Video');
+  await A.locator('.cam-mode', { hasText: /^Video$/ }).click(); expect(await A.getAttribute('.cam', 'data-mode') === 'video', 'switch to Video');
   await A.click('.cam-shutter'); await A.waitForTimeout(1800);
   expect(await A.isVisible('.cam-time') && /0:0[12]/.test(await A.locator('.cam-time').innerText()), 'recording shows a timer');
   await A.click('.cam-shutter'); await A.waitForSelector('.cam-preview video');
@@ -54,6 +68,20 @@ run(async browser => {
   await A.mouse.move(cx, cy); await A.mouse.down(); await A.waitForSelector('.qv .qv-view video'); await A.waitForTimeout(500);
   await A.mouse.move(cx - 160, cy, { steps: 6 }); await A.waitForTimeout(300); await A.mouse.up(); await A.waitForTimeout(1500);
   expect(await count('.qv') === 0 && await count('.msg.vnote-msg') === now, 'sliding left cancels');
+
+  // with a finger (touch events, like a phone): hold → record → lift → sent; if the system cancels the touch, it keeps recording
+  const cdp = await A.context().newCDPSession(A);
+  const n0 = await count('.msg.vnote-msg');
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: cx, y: cy }] });
+  for (let i = 0; i < 18; i++) { await A.waitForTimeout(100); await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: cx + (i % 2), y: cy }] }); }
+  expect(await count('.qv .qv-view') === 1 && !(await A.locator('.qv').evaluate(o => o.classList.contains('locked'))), 'a finger held on the camera keeps recording');
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  await A.waitForFunction(n => document.querySelectorAll('.msg.vnote-msg').length > n, n0, { timeout: 20000 });
+  expect(true, 'lifting the finger sends it');
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: cx, y: cy }] }); await A.waitForTimeout(900);
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchCancel', touchPoints: [] }); await A.waitForTimeout(300);
+  expect(await count('.qv.locked .qv-send') === 1, 'if the system cancels the touch, it switches to hands-free (not thrown away)');
+  await A.click('.qv-del'); await A.waitForSelector('.qv', { state: 'detached' });
 
   // the gallery: pick a photo
   await A.click('#vnoteBtn'); await A.waitForSelector('.cam .cam-shutter');
