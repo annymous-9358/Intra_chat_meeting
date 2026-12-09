@@ -131,7 +131,7 @@ await call('fun/settings', { room: 'floor', lock: false, home: false }, B); push
   let [st, r] = await up(mp4, 'video'); ok(st === 200 && files.get('f/' + r.url.split('/').pop()).type === 'video/mp4', 'an MP4 video uploads as video/mp4');
   const vurl = r.url;
   [st] = await up(Buffer.concat([Buffer.from([0, 0, 0, 24]), Buffer.from('ftypqt  '), crypto.randomBytes(100)]), 'video'); ok(st === 200, 'an iPhone MOV is accepted');
-  [st] = await up(Buffer.alloc(21 * 1024 * 1024), 'video'); ok(st === 413, 'videos over 20 MB are refused');
+  [st] = await up(Buffer.alloc(33 * 1024 * 1024), 'video'); ok(st === 413, 'videos over 32 MB are refused (fun mode keeps its own 20 MB limit in the app)');
   [st] = await up(Buffer.alloc(5 * 1024 * 1024)); ok(st === 413, 'non-video uploads keep the 4 MB limit');
   [st] = await up(Buffer.from('not a video at all'), 'video'); ok(st === 415, 'something that isn’t a video is refused');
   // Bob: live wallpaper on; Chin rejoined without it
