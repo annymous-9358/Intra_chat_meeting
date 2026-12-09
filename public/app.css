@@ -408,8 +408,31 @@ svg.radar { display: block; width: 100%; max-width: 240px; height: auto; margin:
 .sheet { border: 0; padding: 0; width: 100%; max-width: 100%; margin: auto 0 0; border-radius: 20px 20px 0 0; background: var(--surface); color: var(--text); max-height: 92dvh; }
 .sheet::backdrop { background: rgba(11, 20, 26, .5); }
 .sheet form, .sheet-inner { padding: 8px 18px calc(18px + env(safe-area-inset-bottom)); }
-dialog[open].sheet { animation: sheet-in .2s ease; }
-@keyframes sheet-in { from { transform: translateY(24px); opacity: 0; } }
+/* panels slide up from the bottom and the backdrop fades in (and both reverse on close) — no sudden pop */
+dialog[open].sheet { animation: sheet-in .34s cubic-bezier(.2, .9, .25, 1); }
+.sheet[open]::backdrop { animation: backdrop-in .28s ease; }
+dialog.sheet.closing { animation: sheet-out .22s cubic-bezier(.4, 0, 1, 1) forwards; pointer-events: none; }
+dialog.sheet.closing::backdrop { animation: backdrop-out .22s ease forwards; }
+@keyframes sheet-in { from { transform: translateY(100%); } }
+@keyframes sheet-out { to { transform: translateY(100%); } }
+@keyframes backdrop-in { from { opacity: 0; } }
+@keyframes backdrop-out { to { opacity: 0; } }
+@media (min-width: 768px) {          /* centred panels: a gentle rise and fade */
+  dialog[open].sheet { animation: sheet-pop .26s cubic-bezier(.2, .9, .25, 1); }
+  dialog.sheet.closing { animation: sheet-fade .18s ease forwards; }
+}
+@keyframes sheet-pop { from { transform: translateY(18px) scale(.97); opacity: 0; } }
+@keyframes sheet-fade { to { transform: translateY(10px) scale(.98); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { dialog.sheet, dialog.sheet::backdrop, dialog.sheet.closing, dialog.sheet.closing::backdrop { animation: none !important; } }
+/* while a panel's content loads */
+.sheet-loading { min-height: 42vh; display: grid; place-items: center; }
+.sheet-loading .spin { width: 30px; height: 30px; border-radius: 50%; border: 3px solid var(--line, rgba(0,0,0,.12)); border-top-color: var(--brand); animation: spin .8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.sheet-filled > * { animation: fill-in .25s ease both; }
+@keyframes fill-in { from { opacity: 0; transform: translateY(6px); } }
+@media (prefers-reduced-motion: reduce) { .sheet-filled > *, .sheet-loading .spin { animation: none; } }
+/* a tapped row shows it's working */
+.is-loading { opacity: .6; transition: opacity .15s; }
 .sheet-head { display: flex; align-items: center; justify-content: space-between; padding: 6px 0 0; }
 .sheet-head h2 { margin: 0; font-size: 19px; font-weight: 500; }
 .type-cards { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; margin: 16px 0 4px; }
@@ -1938,3 +1961,20 @@ dialog.ai-live .ai-line.caller { background: var(--bg, rgba(0,0,0,.05)); align-s
 dialog.ai-live .ai-line.typing { opacity: .6; }
 .ai-live-acts { display: flex; flex-direction: column; gap: 8px; }
 .ai-live-acts .with-ic { display: inline-flex; justify-content: center; align-items: center; gap: 6px; }
+/* notes to your assistant during its call */
+.ai-line.note { align-self: center; max-width: 92%; background: rgba(229,160,13,.14); border: 1px dashed rgba(229,160,13,.6); }
+.ai-call .ai-line.note { color: #fff; }
+.ai-note-hint { display: block; margin: 2px 0 -2px; }
+.ai-quick { display: flex; gap: 6px; overflow-x: auto; padding: 2px 0; scrollbar-width: none; }
+.ai-quick .chip { flex: none; border: 1px solid var(--line); background: var(--surface-2); color: var(--text); font-size: 13px; font-weight: 500; padding: 7px 12px; cursor: pointer; }
+.ai-note { display: flex; gap: 6px; align-items: center; }
+.ai-note input { flex: 1; min-width: 0; border: 1px solid var(--line); border-radius: 999px; padding: 10px 14px; background: var(--surface-2); color: var(--text); font-size: 15px; }
+/* catch me up */
+.catchup-btn { margin-left: 8px; display: inline-flex; align-items: center; gap: 4px; border: 0; border-radius: 999px; padding: 3px 10px; background: var(--brand); color: #fff; font-size: 12px; font-weight: 600; cursor: pointer; }
+.catchup-btn .ic svg { width: 13px; height: 13px; }
+.cu-sheet .muted.small { display: flex; align-items: center; gap: 4px; margin: 0 0 8px; }
+.cu-sheet .muted.small .ic svg { width: 14px; height: 14px; }
+.cu-sum { font-size: 16px; line-height: 1.45; margin: 0 0 10px; }
+.cu-points { margin: 0 0 12px; padding-left: 20px; line-height: 1.45; }
+.cu-points li { margin: 4px 0; }
+.cu-sheet .btn.block { margin-top: 14px; }

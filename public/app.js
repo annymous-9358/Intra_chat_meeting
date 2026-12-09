@@ -870,6 +870,7 @@ function markUnread(key, n) {
   const at = $('messages').querySelector(`[data-key="${CSS.escape(key)}"]`); if (!at) return;
   unreadDiv = el('div', 'unread-divider'); unreadDiv._n = n; unreadDiv.setAttribute('role', 'separator');
   unreadDiv.append(el('span', null, unreadText(n)));
+  if (n >= 8 && aiMine.available) { const cu = el('button', 'catchup-btn'); cu.type = 'button'; cu.append(icoEl('sparkles'), 'Catch me up'); cu.onclick = () => catchUp(at._msg?.ts ? at._msg.ts - 1 : 0); unreadDiv.append(cu); }
   at.before(unreadDiv);
   at.classList.remove('cont');                      // show the sender's name again on the first unread message
 }
@@ -2447,6 +2448,7 @@ function openChatMenu(anchor) {
   const items = [{ icon: 'ℹ️', label: group?.dm ? 'Contact info' : 'Group info', onClick: openInfo }];
   if (!group?.dm) items.push({ icon: '🔗', label: 'Invite people', onClick: shareInvite });
   items.push({ icon: '🔍', label: 'Search messages', onClick: openSearch });
+  if (aiMine.available) items.push({ icon: 'sparkles', label: 'Catch me up (AI summary)', onClick: () => catchUp(0) });
   items.push({ icon: '⏰', label: 'Scheduled messages', onClick: showScheduled });
   items.push({ icon: 'sparkles', label: game && game.phase !== 'over' ? `Game: ${game.name}` : 'Games', onClick: () => game && game.phase !== 'over' ? openGame() : openGamePicker() });
   items.push({ icon: 'footprints', label: group?.dm ? 'Step duel' : 'Step challenge', onClick: openSteps });
@@ -3408,12 +3410,24 @@ async function muteStories(p, on) {
   try { const d = await api('story/mute', { uid: p.uid, on, room: 'general' }); storyFeed.muted = d.muted; p.muted = on; toast(on ? `${p.name}’s stories muted` : `${p.name}’s stories unmuted`); loadStories(); } catch (e) { toast(e.message); }
   svPause(false);
 }
+// close a panel with its slide-down (instantly when motion is reduced or it isn't open)
+function sheetClose(d) {
+  if (!d?.open) return;
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches || !d.classList.contains('sheet')) return d.close();
+  if (d.classList.contains('closing')) return;
+  d.classList.add('closing');
+  d._closeT = setTimeout(() => { d.classList.remove('closing'); if (d.open) d.close(); }, 210);
+}
 function sheet(id, title) {
   let d = $(id);
-  if (!d) { d = document.createElement('dialog'); d.id = id; d.className = 'sheet'; d.onclick = e => { if (e.target === d) d.close(); }; document.body.append(d); }
-  d.innerHTML = '';
+  if (!d) {
+    d = document.createElement('dialog'); d.id = id; d.className = 'sheet'; document.body.append(d);
+    d.onclick = e => { if (e.target === d) sheetClose(d); };
+    d.addEventListener('cancel', e => { e.preventDefault(); sheetClose(d); });      // Back / Escape slides it away too
+  }
+  clearTimeout(d._closeT); d.innerHTML = ''; d.classList.remove('closing', 'sheet-filled');
   const inner = el('div', 'sheet-inner'), head = el('header', 'sheet-head'); head.append(el('h2', null, title));
-  const x = el('button', 'icon-btn'); x.type = 'button'; x.innerHTML = svgFor('x'); x.setAttribute('aria-label', 'Close'); x.onclick = () => d.close(); head.append(x);
+  const x = el('button', 'icon-btn'); x.type = 'button'; x.innerHTML = svgFor('x'); x.setAttribute('aria-label', 'Close'); x.onclick = () => sheetClose(d); head.append(x);
   inner.append(head); d.append(inner);
   return { d, inner };
 }
@@ -5273,16 +5287,17 @@ async function aiCallLoop() {
     if (r.end || aiC.ended) return aiCallFinish();
     // the caller's turn: speech (or typing)
     aiState(aiSpeech.canListen() ? 'Listening… speak now' : 'Type your message', 'listen');
-    let text = aiC.pending; aiC.pending = '';
+    let text = aiC.pending; aiC.pending = ''; aiC.heard = false;
     const live = !text && aiSpeech.canListen() ? aiLine('caller', '…') : null;
     if (!text) try {
       text = await new Promise((resolve, reject) => {
         aiC.typed = t => { aiSpeech.stop(); resolve(t); };
-        if (aiSpeech.canListen()) aiSpeech.listen(aiSpeak(), t => { if (live) live.lastChild.textContent = t || '…'; }).then(t => resolve(t), reject);
+        if (aiSpeech.canListen()) aiSpeech.listen(aiSpeak(), t => { if (t) aiC.heard = true; if (live) live.lastChild.textContent = t || '…'; }).then(t => resolve(t), reject);
       });
     } catch (e) { live?.remove(); toast('Allow the microphone for Intra Chat to talk to the assistant — or type'); aiC.typed = null; text = await new Promise(res => { aiC.typed = res; aiState('Type your message', 'listen'); }); }
     aiC.typed = null;
     if (aiC.ended) return;
+    if (text === null) { aiSpeech.stop(); live?.remove(); continue; }          // a note from them came in: the assistant speaks next
     text = (text || '').trim();
     if (!text) { live?.remove(); if (++quiet >= 2) return aiCallFinish(); continue; }
     quiet = 0;
@@ -5311,7 +5326,10 @@ function aiCallCard(m) {
   c.append(head);
   if (a.summary) c.append(el('p', 'ai-sum', a.summary));
   const tr = el('div', 'ai-tr hidden');
-  for (const s of a.said || []) { const p = el('p', 'ai-line ' + s.who); p.append(el('b', null, s.who === 'ai' ? 'Assistant' : m.name), el('span', null, s.text)); tr.append(p); }
+  (a.said || []).forEach((s, i) => {
+    for (const n of (a.notes || []).filter(n => n.pos === i)) { const p = el('p', 'ai-line note'); p.append(el('b', null, `Note from ${a.forName}`), el('span', null, n.text)); tr.append(p); }
+    const p = el('p', 'ai-line ' + s.who); p.append(el('b', null, s.who === 'ai' ? 'Assistant' : m.name), el('span', null, s.text)); tr.append(p);
+  });
   const out = el('div', 'ai-trans hidden');
   const acts = el('div', 'ai-card-acts');
   const show = el('button', 'btn ghost small'); show.type = 'button'; show.textContent = `Transcript (${(a.said || []).length})`;
@@ -5334,6 +5352,7 @@ const aiLive = { a: null, d: null, seen: new Set() };
 function aiLiveUpdate(a, call) {
   // the caller: the person picked up (started a call in this chat) → leave the assistant and join them
   if (!aiC.ended && aiC.room === current && call && call.people?.some(p => p.uid !== me.uid)) return aiCallFinish(call);
+  if (!aiC.ended && a?.by === me.uid && a.notes?.some(n => !n.sent) && aiC.typed && !aiC.heard) aiC.typed(null);   // their note: pass it on now
   const mine = a && a.for === me.uid ? a : null;
   const was = aiLive.a; aiLive.a = mine;
   let b = $('aiLiveBanner');
@@ -5357,15 +5376,42 @@ function aiLiveSheet(open = false) {
   who.innerHTML = ''; who.append(el('span', 'ai-live-dot'), `${a.byName} called. Your assistant is taking a message — watch live, or take the call.`);
   const atEnd = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
   log.innerHTML = '';
-  for (const s of a.said) { const p = el('p', 'ai-line ' + s.who); p.append(el('b', null, s.who === 'ai' ? 'Your assistant' : a.byName), el('span', null, s.text)); log.append(p); }
+  const noteEl = n => { const p = el('p', 'ai-line note'); p.append(el('b', null, n.sent ? 'Your note · passed on' : 'Your note · sending…'), el('span', null, n.text)); return p; };
+  a.said.forEach((s, i) => {
+    for (const n of (a.notes || []).filter(n => n.pos === i)) log.append(noteEl(n));
+    const p = el('p', 'ai-line ' + s.who); p.append(el('b', null, s.who === 'ai' ? 'Your assistant' : a.byName), el('span', null, s.text)); log.append(p);
+  });
+  for (const n of (a.notes || []).filter(n => n.pos >= a.said.length)) log.append(noteEl(n));
   if (a.thinking) log.append(el('p', 'ai-line ai typing', '…'));
   if (atEnd || open) log.scrollTop = log.scrollHeight;
   if (!acts.childElementCount) {
+    // a note for the assistant to pass on: quick replies or your own words
+    const send = async text => { text = text.trim(); if (!text) return; try { const r = await api('ai/note', { room: current, text }); if (aiLive.a) { aiLive.a.notes = r.notes; aiLiveSheet(); } } catch (e) { toast(e.message); } };
+    const quick = el('div', 'ai-quick');
+    for (const q of ['I’ll call you back in 10 minutes', 'I’m driving — will call later', 'In a meeting, text me', 'Is it urgent?']) { const b = el('button', 'chip'); b.type = 'button'; b.textContent = q; b.onclick = () => send(q); quick.append(b); }
+    const f = el('form', 'ai-note'); const inp = el('input'); inp.placeholder = 'Tell the caller something…'; inp.maxLength = 300; inp.setAttribute('aria-label', 'Note for your assistant to pass on');
+    const sb = el('button', 'icon-btn'); sb.type = 'submit'; sb.innerHTML = svgFor('send'); sb.setAttribute('aria-label', 'Send note');
+    f.append(inp, sb); f.onsubmit = e => { e.preventDefault(); const t = inp.value; inp.value = ''; send(t); };
+    acts.append(el('small', 'muted ai-note-hint', 'Your assistant passes it on, in the caller’s language'), quick, f);
     const take = el('button', 'btn primary block with-ic'); take.type = 'button'; take.append(icoEl('phone'), 'Take the call');
     take.onclick = () => { d.close(); callStart(false, false, true); };          // the caller's phone sees the call and joins
     const later = el('button', 'btn ghost block', 'Let the assistant continue'); later.type = 'button'; later.onclick = () => d.close();
     acts.append(take, later);
   }
+}
+
+// Catch me up: an AI summary of the chat's recent (or unread) messages, in your language
+async function catchUp(since) {
+  const room = current;
+  const { d, inner, done } = sheetLoading('catchupSheet', 'Catch me up', 'cu-sheet');
+  let r; try { r = await api('ai/catchup', { room, since, to: aiTo() }); } catch (e) { sheetClose(d); return toast(e.code === 'no_ai' ? 'AI isn’t available right now' : e.message); }
+  if (!d.open) return;
+  done();
+  const head = el('p', 'muted small'); head.append(icoEl('sparkles'), ` ${roomTitle(room)} · last ${r.count} message${r.count === 1 ? '' : 's'} · ${aiLangName(aiTo())}`);
+  inner.append(head, el('p', 'cu-sum', r.summary));
+  if (r.points.length) { const ul = el('ul', 'cu-points'); for (const p of r.points) ul.append(el('li', null, p)); inner.append(ul); }
+  inner.append(el('small', 'muted', 'Made by AI from the messages — it can get things wrong.'));
+  const ok = el('button', 'btn primary block', 'Got it'); ok.type = 'button'; ok.onclick = () => sheetClose(d); inner.append(ok);
 }
 
 // Translate any message (shown under it; tap again to hide)
@@ -5817,9 +5863,19 @@ const LV_COLORS = ['#94a3b8', '#b45309', '#64748b', '#d97706', '#0891b2', '#7c3a
 const dayName = d => d === localDay() ? 'Today' : d === (() => { const x = new Date(); x.setDate(x.getDate() - 1); return new Date(x - x.getTimezoneOffset() * 60000).toISOString().slice(0, 10); })() ? 'Yesterday' : new Date(d + 'T12:00').toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' });
 const atTime = t => t ? new Date(t).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
 // Your points statement: what earned each point, and when it was credited
+// open a panel straight away with a spinner, then fill it (so a tap never waits on the network with nothing happening)
+function sheetLoading(id, title, cls) {
+  const sh = sheet(id, title); sh.d.classList.add(cls);
+  const wait = el('div', 'sheet-loading'); wait.append(el('span', 'spin')); wait.setAttribute('aria-label', 'Loading'); sh.inner.append(wait);
+  if (!sh.d.open) sh.d.showModal();
+  sh.done = () => { wait.remove(); sh.inner.classList.add('sheet-filled'); };
+  return sh;
+}
 async function openPointsHistory(c) {
-  let h; try { h = await api('challenge/history', { room: 'general', id: c.id, today: localDay() }); } catch (e) { return toast(e.message); }
-  const { d, inner } = sheet('pointsSheet', 'Points history'); d.classList.add('ph-sheet');
+  const { d, inner, done } = sheetLoading('pointsSheet', 'Points history', 'ph-sheet');
+  let h; try { h = await api('challenge/history', { room: 'general', id: c.id, today: localDay() }); } catch (e) { sheetClose(d); return toast(e.message); }
+  if (!d.open) return;
+  done();
   const sum = el('div', 'ph-sum');
   const lv = el('div', 'ph-lv lv-' + h.level.idx); lv.append(icoEl('trophy'), el('b', null, h.level.name));
   const tot = el('div', 'ph-total'); tot.append(el('b', null, fmtN(h.points)), el('small', null, 'points'));
@@ -5848,12 +5904,13 @@ async function openPointsHistory(c) {
     for (const t of x.tasks) line(t.kind === 'steps' ? 'footprints' : 'check', `Task: ${t.title}`, t.points, t.at ? `${t.kind === 'steps' ? 'credited' : 'ticked'} ${atTime(t.at)}` : null);
     inner.append(card);
   }
-  d.showModal();
 }
 // Someone else's summary card
 async function openMemberCard(c, uid) {
-  let m; try { m = await api('challenge/member', { room: 'general', id: c.id, uid, today: localDay() }); } catch (e) { return toast(e.message); }
-  const { d, inner } = sheet('memberSheet', ''); d.classList.add('mc-sheet');
+  const { d, inner, done } = sheetLoading('memberSheet', '', 'mc-sheet');
+  let m; try { m = await api('challenge/member', { room: 'general', id: c.id, uid, today: localDay() }); } catch (e) { sheetClose(d); return toast(e.message); }
+  if (!d.open) return;
+  done();
   const hero = el('div', 'mc-hero'); const av = el('div', 'avatar'); paintAvatar(av, m.name, { photo: m.photo });
   const lv = el('span', 'ph-lv lv-' + m.level.idx); lv.append(icoEl('trophy'), el('b', null, m.level.name));
   hero.append(av, el('h2', null, m.name), lv); inner.append(hero);
@@ -5870,7 +5927,7 @@ async function openMemberCard(c, uid) {
   const btns = el('div', 'btn-row');
   const prof = el('button', 'btn', 'View profile'); prof.type = 'button'; prof.onclick = () => { d.close(); showProfile(uid); }; btns.append(prof);
   inner.append(btns);
-  d.showModal();
+  // (already open: sheetLoading)
 }
 async function leaveChallenge(c) {
   const yes = await popup({ icon: 'logout', title: `Leave ${c.title}?`, text: 'You’ll disappear from the leaderboard. You can join again while it’s running.', ok: 'Leave', danger: true });

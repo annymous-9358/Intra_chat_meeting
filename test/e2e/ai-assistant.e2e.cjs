@@ -87,6 +87,15 @@ run(async browser => {
   expect((await B.locator('#aiLiveSheet .ai-live-log').innerText()).includes('It’s urgent, call me!') && await B.locator('#aiLiveSheet .typing').count() === 1, 'Bob sees the conversation live (it opens by itself)');
   await B.evaluate(l => callBannerUpdate({ ai: { ...l, thinking: false, said: [...l.said, { who: 'ai', text: 'I’ll tell him now.' }] } }), live);
   expect((await B.locator('#aiLiveSheet .ai-live-log').innerText()).includes('I’ll tell him now.'), 'new lines appear as they’re said');
+  // a quick note for the assistant to pass on (server stubbed: Bob's real server has no live call here)
+  let noted = null;
+  await B.route('**/api/ai/note', async r => { noted = r.request().postDataJSON(); await r.fulfill({ json: { ok: true, notes: [{ text: noted.text, pos: 3, sent: false }] } }); });
+  await B.click('#aiLiveSheet .ai-quick button:has-text("call you back in 10")'); await B.waitForTimeout(400);
+  expect(noted?.text === 'I’ll call you back in 10 minutes' && (await B.locator('#aiLiveSheet .ai-line.note').innerText()).includes('sending'), 'Bob taps “I’ll call you back in 10 minutes” and sees it going to his assistant');
+  await B.fill('#aiLiveSheet .ai-note input', 'Tell him to check WhatsApp'); await B.press('#aiLiveSheet .ai-note input', 'Enter'); await B.waitForTimeout(300);
+  expect(noted?.text === 'Tell him to check WhatsApp', 'or types his own note');
+  await B.evaluate(l => callBannerUpdate({ ai: { ...l, thinking: false, said: [...l.said, { who: 'ai', text: 'I’ll tell him now.' }], notes: [{ text: 'I’ll call you back in 10 minutes', pos: 3, sent: true }] } }), live);
+  expect((await B.locator('#aiLiveSheet .ai-line.note').innerText()).includes('passed on'), 'it shows when the assistant has passed it on');
   await B.waitForTimeout(700); await B.screenshot({ path: OUT + '/ai-live.png' });
   expect(await B.locator('#aiLiveSheet button:has-text("Take the call")').count() === 1, 'he can take the call');
   await B.click('#aiLiveSheet button:has-text("Let the assistant continue")');
@@ -104,4 +113,23 @@ run(async browser => {
   await A.evaluate(u => callBannerUpdate({ id: 'c1', video: false, byName: 'Bob', at: Date.now(), people: [{ uid: u, name: 'Bob' }] }), bUid);
   for (let i = 0; i < 20 && !finished; i++) await A.waitForTimeout(150);
   expect(await A.locator('.ai-call').count() === 0 && await A.evaluate(() => window.__joined?.id) === 'c1' && finished, 'when Bob takes the call, Kunik’s phone leaves the assistant and joins him');
+
+  // the caller's phone: a note arrives while it listens → it asks for the next line at once
+  turns.length = 0; finished = null;
+  await A.unroute('**/api/ai/turn');
+  await A.route('**/api/ai/turn', async r => { const b = r.request().postDataJSON(); turns.push(b); await r.fulfill({ json: { reply: turns.length === 1 ? 'Hi, I’m Bob’s AI assistant.' : 'Bob says he’ll call you back in 10 minutes. Bye!', end: turns.length > 1 } }); });
+  await A.evaluate(() => { window.webkitSpeechRecognition = class { start() {} abort() { this.onend?.(); } }; aiCallOpen(current, 'Bob'); });
+  await A.waitForSelector('.ai-call .ai-line.ai'); await A.waitForTimeout(400);
+  await A.evaluate(([b, a]) => callBannerUpdate({ ai: { by: a, byName: 'Kunik', for: b, forName: 'Bob', at: 2, said: [{ who: 'ai', text: 'Hi' }], notes: [{ text: 'call back in 10', pos: 1, sent: false }] } }), [bUid, aUid]);
+  for (let i = 0; i < 30 && !finished; i++) await A.waitForTimeout(150);
+  expect(turns.length === 2 && !turns[1].said.some(x => x.who === 'caller') && finished, 'Kunik’s phone stops listening and the assistant passes on Bob’s note right away');
+
+  // Catch me up
+  await A.route('**/api/ai/catchup', r => r.fulfill({ json: { summary: 'Kunik and Bob planned a movie.', points: ['8 pm at PVR', 'Bring Riya'], count: 12 } }));
+  await A.evaluate(() => { aiMine.available = true; });
+  await A.click('#chatMenuBtn'); await A.click('text=Catch me up (AI summary)');
+  await A.waitForSelector('#catchupSheet[open] .cu-points li');
+  expect((await A.locator('#catchupSheet').innerText()).includes('8 pm at PVR'), 'Catch me up shows a summary and key points');
+  await A.click('#catchupSheet button:has-text("Got it")'); await A.waitForTimeout(400);
+  expect(!(await A.evaluate(() => $('catchupSheet').open)), 'and slides away when done');
 });

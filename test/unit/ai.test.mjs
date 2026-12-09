@@ -103,3 +103,31 @@ await call('ai/turn', { room: dm2.room, said: said2 }, D);
 ok(d.call.ai.said.length === 3 && d.call.ai.said[1].text.includes('fire') && !d.call.ai.thinking, 'each turn shows up live, the caller’s words and the reply');
 await call('ai/finish', { room: dm2.room, said: [...said2, { who: 'ai', text: 'I’ll tell her right away.' }] }, D);
 [, d] = await call('poll', { room: dm2.room }, S); ok(!d.call?.ai, 'when the call ends, the live view closes');
+
+// Sejal sends her assistant a note during the call; it passes it on
+wReply = () => '{"reply": "Hi, I’m Sejal’s AI assistant.", "end": false}';
+await call('ai/turn', { room: dm2.room, said: [] }, D);
+[s, d] = await call('ai/note', { room: dm2.room, text: 'I’ll call you back in 10 minutes' }, D); ok(s === 409, 'only the person the assistant speaks for can send it notes');
+[s, d] = await call('ai/note', { room: dm2.room, text: 'I’ll call you back in 10 minutes' }, S); ok(s === 200 && d.notes[0].text.includes('10 minutes') && !d.notes[0].sent, 'Sejal sends a note while she watches');
+[, d] = await call('poll', { room: dm2.room }, D); ok(d.call?.ai?.notes?.length === 1 && d.call.ai.notes[0].pos === 1, 'the caller’s phone sees a note is waiting (so it can ask for the next line now)');
+wReply = () => '{"reply": "Sejal says she’ll call you back in 10 minutes.", "end": false}';
+const said3 = [{ who: 'ai', text: 'Hi, I’m Sejal’s AI assistant.' }];
+await call('ai/turn', { room: dm2.room, said: said3 }, D);
+const nr = runs.at(-1).input;
+ok(nr.messages[0].content.includes('<message>I’ll call you back in 10 minutes</message>') && /Pass on Sejal's message now/.test(nr.messages.at(-1).content), 'the assistant is told to pass the note on now, even if the caller is quiet');
+[, d] = await call('poll', { room: dm2.room }, S); ok(d.call.ai.notes[0].sent === true, 'the note shows as passed on');
+await call('ai/turn', { room: dm2.room, said: [...said3, { who: 'ai', text: 'Sejal says she’ll call you back in 10 minutes.' }, { who: 'caller', text: 'Okay thanks' }] }, D);
+ok(!runs.at(-1).input.messages[0].content.includes('<message>'), 'a note is passed on once');
+wReply = () => '{"summary": "Dev called; Sejal will call back.", "urgent": false}';
+await call('ai/finish', { room: dm2.room, said: [...said3, { who: 'caller', text: 'Okay thanks' }] }, D);
+[, d] = await call('poll', { room: dm2.room }, S);
+ok(d.messages.filter(x => x.sys === 'aicall').at(-1).aicall.notes?.[0]?.text.includes('10 minutes'), 'the note is kept in the call’s transcript');
+
+// catch me up
+await call('send', { room: dm2.room, text: 'Movie tonight at 8?' }, D); await call('send', { room: dm2.room, text: 'PVR at Phoenix' }, D); await call('send', { room: dm2.room, text: 'Bring Riya too' }, D);
+wReply = () => '{"summary": "Dev planned a movie tonight.", "points": ["8 pm at PVR Phoenix", "Bring Riya"]}';
+[s, d] = await call('ai/catchup', { room: dm2.room, to: 'hi' }, S);
+ok(s === 200 && d.points.length === 2 && d.count >= 3, 'Catch me up summarises the chat');
+const cu = runs.at(-1).input.messages;
+ok(cu[0].content.includes('in Hindi') && cu[1].content.includes('Bring Riya') && !cu[1].content.includes('assistant answered'), 'in your language, from the chat’s messages (not the assistant’s call cards)');
+[s] = await call('ai/catchup', { room: dm2.room }, C); ok(s === 403, 'only people in the chat can summarise it');
