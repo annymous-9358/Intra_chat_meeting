@@ -10,6 +10,7 @@ export default async (req, context) => {
     country: context?.geo?.country?.code,          // the visitor's country (Episode Recall picks clips that play there)
     health: { clientId: Netlify.env.get('GOOGLE_HEALTH_CLIENT_ID'), clientSecret: Netlify.env.get('GOOGLE_HEALTH_CLIENT_SECRET') },
     youtubeKey: (Netlify.env.get('YOUTUBE_API_KEY') || '').trim().replace(/^["']|["']$/g, '') || undefined,
+    anthropicKey: (Netlify.env.get('ANTHROPIC_API_KEY') || '').trim() || undefined,
     livekit: { url: Netlify.env.get('LIVEKIT_URL'), apiKey: Netlify.env.get('LIVEKIT_API_KEY'), apiSecret: Netlify.env.get('LIVEKIT_API_SECRET') },
   });
 };

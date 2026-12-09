@@ -1,0 +1,69 @@
+// AI call assistant and translation, with a stand-in for Claude (no network).
+import { ok } from '../helpers.mjs';
+import { handle } from '../../lib/chat.mjs';
+import { AI_MODEL } from '../../lib/ai.mjs';
+const m = new Map(); const sent = []; const asked = [];
+const store = { list: async p => [...m.keys()].filter(k => k.startsWith(p)), get: async k => structuredClone(m.get(k) ?? null), set: async (k, v) => { m.set(k, structuredClone(v)); }, del: async k => { m.delete(k); }, setFile: async () => {}, getFile: async () => null, delFile: async () => {} };
+let answer = () => ({ reply: 'Hi', end: false }), stop = 'end_turn';
+const fake = { beta: { messages: { create: async req => { asked.push(req); return { stop_reason: stop, content: [{ type: 'text', text: JSON.stringify(answer(req)) }] }; } } } };
+let opts = { aiClient: fake, pushSender: async (sub, payload) => sent.push({ to: sub.endpoint.split('/').pop(), ...JSON.parse(payload) }) };
+const call = async (route, body = {}, u) => { const r = await handle(new Request('https://x/api/' + route, { method: 'POST', headers: { authorization: 'Bearer ' + u.token, 'x-chat-device': (u.uid + 'a'.repeat(40)).slice(0, 32).replace(/[^a-f0-9]/g, 'b') }, body: JSON.stringify(body) }), store, opts); return [r.status, await r.json()]; };
+const signup = async (un, name) => { const r = await handle(new Request('https://x/api/auth/signup', { method: 'POST', body: JSON.stringify({ username: un, name, password: 'secret1' }) }), store, opts); const d = await r.json(); return { token: d.token, uid: d.user.uid }; };
+const K = await signup('kunik', 'Kunik'), S = await signup('sejal', 'Sejal'), C = await signup('chin', 'Chin');
+await call('push/subscribe', { subscription: { endpoint: 'https://push.example/s', keys: { p256dh: 'p'.repeat(87), auth: 'a'.repeat(22) } } }, S);
+await call('friends/request', { uid: S.uid }, K); await call('friends/respond', { uid: K.uid, accept: true }, S);
+const [, dm] = await call('friends/dm', { uid: S.uid }, K); const room = dm.room;
+let s, d;
+
+// settings: off by default; Sejal turns hers on, with a note and Hindi summaries
+[, d] = await call('ai/settings', {}, S); ok(d.settings.on === false && d.available === true && d.langs.hi === 'Hindi', 'the assistant is off by default; the server has AI');
+[, d] = await call('ai/assistant', { room }, K); ok(d.on === false, 'Kunik sees Sejal has no assistant yet');
+[s, d] = await call('ai/turn', { room, said: [] }, K); ok(s === 409 && d.code === 'off', 'with it off, it never answers');
+[, d] = await call('ai/settings', { set: { on: true, note: 'In class till 5 pm. For anything urgent, text me.', lang: 'hi' } }, S);
+ok(d.settings.on && d.settings.lang === 'hi' && d.settings.note.includes('class'), 'Sejal turns on her assistant (note, Hindi summaries)');
+[, d] = await call('ai/assistant', { room }, K); ok(d.on === true && d.name === 'Sejal', 'Kunik’s app knows Sejal’s assistant can answer');
+
+// the call: greeting, then a turn in Hindi
+answer = () => ({ reply: 'नमस्ते! मैं सेजल की AI असिस्टेंट हूँ।', end: false });
+[s, d] = await call('ai/turn', { room, lang: 'hi-IN', said: [] }, K);
+const g = asked.at(-1);
+ok(s === 200 && d.reply.startsWith('नमस्ते') && d.end === false, 'the assistant greets (in the caller’s language)');
+ok(g.model === AI_MODEL && g.fallbacks === 'default' && g.betas.includes('server-side-fallback-2026-07-01') && g.output_config.format.type === 'json_schema' && g.output_config.effort === 'low', 'Claude request: model, fallbacks, JSON reply, low effort');
+ok(g.system.includes('Sejal') && g.system.includes('Kunik') && g.system.includes('In class till 5 pm') && g.system.includes('Hindi') && /AI assistant/.test(g.system), 'it knows who it speaks for, the caller, her note, the caller’s language, and says it’s an AI');
+ok(g.messages[0].role === 'user' && g.messages.at(-1).role === 'user', 'the conversation starts and ends with a user turn');
+answer = () => ({ reply: 'ठीक है, मैं सेजल को बता दूँगी। अलविदा!', end: true });
+const said = [{ who: 'ai', text: 'नमस्ते! मैं सेजल की AI असिस्टेंट हूँ।' }, { who: 'caller', text: 'Haan, usse bolna kal 10 baje project meeting hai, notes le aaye.' }];
+[s, d] = await call('ai/turn', { room, lang: 'hi-IN', said }, K);
+const t = asked.at(-1);
+ok(d.end === true && t.messages.at(-2).role === 'assistant' && t.messages.at(-1).content.includes('project meeting'), 'the caller’s words reach Claude in order; the assistant ends the call');
+
+// finish: transcript + Hindi summary posted in the chat; Sejal is notified
+answer = () => ({ summary: 'कुनिक ने बताया कि कल सुबह 10 बजे प्रोजेक्ट मीटिंग है।', urgent: false });
+sent.length = 0;
+[s, d] = await call('ai/finish', { room, lang: 'hi-IN', secs: 42, said: [...said, { who: 'ai', text: 'ठीक है, मैं सेजल को बता दूँगी। अलविदा!' }] }, K);
+ok(s === 200 && d.posted, 'the call is written into the chat');
+ok(asked.at(-1).system.includes('in Hindi') && asked.at(-1).messages[0].content.includes('project meeting'), 'the summary is asked for in Sejal’s language, from the transcript');
+[, d] = await call('poll', { room }, S);
+const note = d.messages.find(x => x.sys === 'aicall');
+ok(note && note.aicall.said.length === 3 && note.aicall.summary.includes('प्रोजेक्ट') && note.aicall.for === S.uid && note.aicall.secs === 42, 'Sejal sees the whole transcript and the summary');
+ok(sent.some(x => x.to === 's'), 'Sejal gets a notification');
+[s, d] = await call('ai/finish', { room, said }, K); ok(s === 409, 'a call is posted only once');
+[s, d] = await call('ai/finish', { room, said }, S); ok(s === 409, 'nobody can post a made-up assistant call');
+await call('ai/turn', { room, said: [] }, K);
+[s, d] = await call('ai/finish', { room, said: [{ who: 'ai', text: 'Hello?' }] }, K); ok(s === 200 && !d.posted, 'a call where the caller said nothing isn’t posted');
+
+// limits and safety
+[s] = await call('ai/turn', { room, said: [] }, C); ok(s === 403 || s === 400, 'someone outside the 1:1 chat can’t use it');
+for (let i = 0; i < 8; i++) await call('ai/turn', { room, said: [] }, K);
+[s, d] = await call('ai/turn', { room, said: [] }, K); ok(s === 429 && d.code === 'limit', 'at most 10 assistant calls a day from one caller');
+stop = 'refusal'; [s, d] = await call('ai/turn', { room: room, said }, K); ok(s === 502 && d.code === 'refusal', 'a declined answer is an error, not garbage'); stop = 'end_turn';
+
+// translate
+answer = () => ({ translation: 'See you tomorrow at 10!', from: 'Hindi' });
+[s, d] = await call('ai/translate', { text: 'कल 10 बजे मिलते हैं!', to: 'en' }, S);
+ok(s === 200 && d.translation === 'See you tomorrow at 10!' && d.from === 'Hindi' && asked.at(-1).system.includes('into English'), 'messages translate into a chosen language');
+
+// no API key on the server: clear errors, nothing breaks
+opts = { pushSender: opts.pushSender };
+[, d] = await call('ai/assistant', { room }, K); ok(d.on === false, 'without an API key, callers never get the assistant');
+[s, d] = await call('ai/translate', { text: 'hi', to: 'hi' }, K); ok(s === 501 && d.code === 'no_ai', 'translation says it isn’t set up');
