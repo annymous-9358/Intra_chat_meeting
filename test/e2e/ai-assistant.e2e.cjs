@@ -20,7 +20,7 @@ run(async browser => {
   await B.click('#modalCancel'); await B.waitForTimeout(300);
   const st = await B.evaluate(() => api('ai/settings', { room: 'general' }).then(r => r.settings));
   expect(st.on === true && st.lang === 'hi', 'Bob turns on his AI call assistant with Hindi summaries');
-  expect(/On — answers 1:1 calls you miss · summaries in Hindi/.test(await B.locator('#settingsBody').innerText()), 'Settings shows it’s on');
+  expect(/On — answers after 15 s · summaries in Hindi/.test(await B.locator('#settingsBody').innerText()), 'Settings shows it’s on');
 
   // Kunik's side: stub Claude, fake speech
   const real = await A.evaluate(r => api('ai/assistant', { room: r }), room);
@@ -72,4 +72,36 @@ run(async browser => {
   await msg.dispatchEvent('contextmenu'); await A.waitForSelector('#msgMenu:not(.hidden)');
   await A.click('#mmActions button:has-text("Translate")'); await A.waitForTimeout(500);
   expect(/kal milte hain/.test(await msg.locator('.msg-trans').innerText()), 'messages translate from their menu');
+
+  // Bob picks how soon his assistant answers
+  await B.click('#settingsBody .set-row:has-text("AI call assistant")'); await B.waitForSelector('#modalChoices button:has-text("Answers after")');
+  await B.click('#modalChoices button:has-text("Answers after")'); await B.waitForSelector('#modalChoices button:has-text("5 seconds")');
+  await B.click('#modalChoices button:has-text("5 seconds")'); await B.waitForTimeout(600); await B.click('#modalCancel'); await B.waitForTimeout(300);
+  expect((await B.evaluate(() => api('ai/settings', { room: 'general' }).then(r => r.settings.after))) === 5 && /answers after 5 s/.test(await B.locator('#settingsBody').innerText()), 'Bob sets his assistant to answer after 5 seconds');
+
+  // Bob watches the call live (as his chat's poll shows it) and can take it
+  await B.goto(URL + '/#/g/' + room); await B.waitForSelector('#text'); await B.waitForTimeout(600);
+  const live = { by: aUid, byName: 'Kunik', for: bUid, forName: 'Bob', at: 1, said: [{ who: 'ai', text: 'Hi, I’m Bob’s AI assistant.' }, { who: 'caller', text: 'It’s urgent, call me!' }], thinking: true };
+  await B.evaluate(l => callBannerUpdate({ ai: l }), live);
+  await B.waitForSelector('#aiLiveSheet[open] .ai-live-log .ai-line');
+  expect((await B.locator('#aiLiveSheet .ai-live-log').innerText()).includes('It’s urgent, call me!') && await B.locator('#aiLiveSheet .typing').count() === 1, 'Bob sees the conversation live (it opens by itself)');
+  await B.evaluate(l => callBannerUpdate({ ai: { ...l, thinking: false, said: [...l.said, { who: 'ai', text: 'I’ll tell him now.' }] } }), live);
+  expect((await B.locator('#aiLiveSheet .ai-live-log').innerText()).includes('I’ll tell him now.'), 'new lines appear as they’re said');
+  await B.waitForTimeout(700); await B.screenshot({ path: OUT + '/ai-live.png' });
+  expect(await B.locator('#aiLiveSheet button:has-text("Take the call")').count() === 1, 'he can take the call');
+  await B.click('#aiLiveSheet button:has-text("Let the assistant continue")');
+  expect(await B.locator('#aiLiveBanner:not(.hidden)').count() === 1, 'a “talking to your assistant” banner stays in the chat');
+  await B.click('#aiLiveBanner'); await B.waitForSelector('#aiLiveSheet[open]');
+  await B.click('#aiLiveSheet button:has-text("Take the call")'); await B.waitForTimeout(800);
+  expect(/Calls aren’t set up/.test(await B.evaluate(() => document.body.innerText)), 'Take the call starts a real call (this test server has no LiveKit)');
+  await B.evaluate(() => callBannerUpdate(null));
+  expect(await B.locator('#aiLiveBanner:not(.hidden)').count() === 0, 'the banner goes when the call ends');
+
+  // Kunik's side: when Bob picks up, the assistant hands over and Kunik joins
+  finished = null;
+  await A.evaluate(() => { window.webkitSpeechRecognition = class { start() {} abort() {} }; window.__joined = null; window.callJoin = i => { window.__joined = i; }; aiCallOpen(current, 'Bob'); });
+  await A.waitForSelector('.ai-call .ai-line.ai');
+  await A.evaluate(u => callBannerUpdate({ id: 'c1', video: false, byName: 'Bob', at: Date.now(), people: [{ uid: u, name: 'Bob' }] }), bUid);
+  for (let i = 0; i < 20 && !finished; i++) await A.waitForTimeout(150);
+  expect(await A.locator('.ai-call').count() === 0 && await A.evaluate(() => window.__joined?.id) === 'c1' && finished, 'when Bob takes the call, Kunik’s phone leaves the assistant and joins him');
 });

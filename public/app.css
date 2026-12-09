@@ -1927,3 +1927,14 @@ dialog.fun-video-view .icon-btn { position: absolute; top: 8px; right: 8px; back
 .ai-trans, .msg-trans { margin-top: 8px; padding: 8px 10px; border-radius: 10px; background: rgba(109,61,242,.08); font-size: 14px; white-space: pre-wrap; }
 .msg-trans { display: flex; gap: 6px; align-items: flex-start; }
 .msg-trans .ic svg { width: 15px; height: 15px; opacity: .7; }
+/* watching your assistant's call live */
+.ai-live-banner .ic { color: #6d3df2; }
+dialog.ai-live .ai-live-who { display: flex; gap: 8px; align-items: center; margin: 0 0 10px; color: var(--muted); font-size: 14px; }
+.ai-live-dot { flex: none; width: 10px; height: 10px; border-radius: 50%; background: #e5484d; animation: ai-blink 1.2s infinite; }
+@keyframes ai-blink { 50% { opacity: .3; } }
+dialog.ai-live .ai-live-log { max-height: 46vh; min-height: 120px; margin: 0 0 12px; }
+dialog.ai-live .ai-line.ai { background: rgba(109,61,242,.1); align-self: flex-start; }
+dialog.ai-live .ai-line.caller { background: var(--bg, rgba(0,0,0,.05)); align-self: flex-end; }
+dialog.ai-live .ai-line.typing { opacity: .6; }
+.ai-live-acts { display: flex; flex-direction: column; gap: 8px; }
+.ai-live-acts .with-ic { display: inline-flex; justify-content: center; align-items: center; gap: 6px; }

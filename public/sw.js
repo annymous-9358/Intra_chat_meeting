@@ -1,5 +1,5 @@
 /* Intra Chat service worker: offline app shell + WhatsApp-style push notifications */
-const CACHE = 'intra-chat-v70';
+const CACHE = 'intra-chat-v71';
 const SHELL = ['/', '/index.html', '/app.css', '/app.js', '/manifest.webmanifest', '/logo.svg', '/favicon.ico', '/icons/icon-192.png', '/icons/badge-96.png'];
 
 self.addEventListener('install', e => {
@@ -54,7 +54,7 @@ async function showMessage(d) {
   if (watching) return;
 
   // Friend requests, story reactions, added to a group…: their own notification that opens the right screen
-  if (d.type === 'friend' || d.type === 'story' || d.type === 'group' || d.type === 'steps' || d.type === 'challenge') {
+  if (d.type === 'friend' || d.type === 'story' || d.type === 'group' || d.type === 'steps' || d.type === 'challenge' || d.type === 'aicall') {
     return self.registration.showNotification(d.title || 'Intra Chat', {
       body: d.body || '', tag: d.type + '-' + (d.url || ''), renotify: true,
       icon: '/icons/icon-192.png', badge: '/icons/badge-96.png', timestamp: d.ts || Date.now(),

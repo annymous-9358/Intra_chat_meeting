@@ -84,3 +84,22 @@ wReply = () => 'Sure! ```json\n{"translation": "See you tomorrow", "from": "Hind
 [s, d] = await call('ai/translate', { text: 'kal milte hain', to: 'en' }, D); ok(s === 200 && d.translation === 'See you tomorrow', 'its JSON is found even inside extra text');
 wFail = '4006: you have used up your daily free allocation of 10,000 neurons';
 [s, d] = await call('ai/translate', { text: 'kal milte hain', to: 'en' }, D); ok(s === 429 && /free AI allowance for today/.test(d.error), 'when the free daily allowance runs out, it says so');
+
+// how soon it answers, and watching it live
+wFail = null; wReply = () => '{"reply": "Hi, I’m Sejal’s AI assistant.", "end": false}';
+[, d] = await call('ai/settings', { set: { on: true, lang: 'hi', after: 5 } }, S); ok(d.settings.after === 5, 'Sejal sets her assistant to answer after 5 seconds');
+[, d] = await call('ai/settings', { set: { on: true, lang: 'hi', after: 7 } }, S); ok(d.settings.after === 15, 'only the offered times are kept (else 15 s)');
+await call('ai/settings', { set: { on: true, lang: 'hi', after: 10 } }, S);
+[, d] = await call('ai/assistant', { room: dm2.room }, D); ok(d.after === 10, 'the caller’s app knows when to hand over');
+sent.length = 0;
+await call('ai/turn', { room: dm2.room, said: [] }, D);
+ok(sent.some(x => x.to === 's' && /Dev is talking to your AI assistant/.test(x.title)), 'Sejal gets “Dev is talking to your AI assistant”');
+[, d] = await call('poll', { room: dm2.room }, S);
+ok(d.call?.ai?.by === D.uid && d.call.ai.for === S.uid && d.call.ai.said.at(-1).text.startsWith('Hi, I’m') && !d.call.id, 'Sejal’s chat shows the call live (no ringing call to join)');
+const said2 = [{ who: 'ai', text: 'Hi, I’m Sejal’s AI assistant.' }, { who: 'caller', text: 'Wake up, the house is on fire!' }];
+wReply = () => { return '{"reply": "I’ll tell her right away.", "end": false}'; };
+await call('ai/turn', { room: dm2.room, said: said2 }, D);
+[, d] = await call('poll', { room: dm2.room }, S);
+ok(d.call.ai.said.length === 3 && d.call.ai.said[1].text.includes('fire') && !d.call.ai.thinking, 'each turn shows up live, the caller’s words and the reply');
+await call('ai/finish', { room: dm2.room, said: [...said2, { who: 'ai', text: 'I’ll tell her right away.' }] }, D);
+[, d] = await call('poll', { room: dm2.room }, S); ok(!d.call?.ai, 'when the call ends, the live view closes');

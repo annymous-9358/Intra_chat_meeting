@@ -2619,7 +2619,7 @@ function renderSettings() {
   });
   if (isNativeApp()) row('radio', 'Walkie-talkie with app closed', closedWalkieOn() ? 'On — plays live even when Intra Chat is closed' : 'Off — tap to hear it live with the app closed', async () => { await setClosedWalkie(!closedWalkieOn()); renderSettings(); });
   body.append(el('h3', 'sec-title', 'AI'));
-  row('bot', 'AI call assistant', aiMine.on ? `On — answers 1:1 calls you miss · summaries in ${aiLangName(aiMine.lang)}` : 'Off — let an AI answer calls you miss and take a message', openAiSettings);
+  row('bot', 'AI call assistant', aiMine.on ? `On — answers after ${aiMine.after || 15} s · summaries in ${aiLangName(aiMine.lang)}` : 'Off — let an AI answer calls you miss and take a message', openAiSettings);
   row('translate', 'Translate messages into', aiLangName(aiTo()), pickAiTo);
   body.append(el('h3', 'sec-title', 'Health'));
   row('footprints', 'My steps', 'Walk mode, daily goal, streaks and badges', openMyStepsSheet);
@@ -4994,10 +4994,10 @@ const inCall = () => !!callS.lk;
   };
   $('walkieBtn').before(b);
 }
-async function callStart(video, game = false) {
+async function callStart(video, game = false, take = false) {
   const room = current, dm = !game && !!group?.dm;
-  let r; try { r = await api('call/start', { room, video, game }); } catch (e) { if (dm && await aiOfferAfterFail(room)) return; return toast(e.code === 'no_calls' ? 'Calls aren’t set up on this server yet' : e.message); }
-  callConnect(room, r, video, game, dm);
+  let r; try { r = await api('call/start', { room, video, game }); } catch (e) { if (dm && !take && await aiOfferAfterFail(room)) return; return toast(e.code === 'no_calls' ? 'Calls aren’t set up on this server yet' : e.message); }
+  callConnect(room, r, video, game, dm && !take);
 }
 async function callJoin(info) {
   let r; try { r = await api('call/join', { room: current }); } catch (e) { return toast(e.message); }
@@ -5116,6 +5116,8 @@ function callRender() {
 }
 // the call going on in the open chat (from each poll): a "Join" banner, and the header button joins it
 function callBannerUpdate(info) {
+  aiLiveUpdate(info?.ai || null, info?.id ? info : null);
+  info = info?.id ? info : null;
   callS.info = info || null;
   let b = $('callBanner');
   const show = info && !(inCall() && callS.room === current);
@@ -5127,7 +5129,7 @@ function callBannerUpdate(info) {
 }
 
 /* ---------------- AI: call assistant (answers 1:1 calls you miss) and translation ---------------- */
-let aiMine = { on: false, note: '', lang: 'en', available: false, langs: null };
+let aiMine = { on: false, note: '', lang: 'en', after: 15, available: false, langs: null };
 async function loadAiSettings() { try { const r = await api('ai/settings', { room: 'general' }); aiMine = { ...r.settings, available: r.available, langs: r.langs }; } catch {} }
 const AI_LANGS = { en: 'English', hi: 'Hindi', mr: 'Marathi', gu: 'Gujarati', bn: 'Bengali', ta: 'Tamil', te: 'Telugu', kn: 'Kannada', ml: 'Malayalam', pa: 'Punjabi', ur: 'Urdu',
   es: 'Spanish', fr: 'French', de: 'German', it: 'Italian', pt: 'Portuguese', ru: 'Russian', ar: 'Arabic', tr: 'Turkish', ja: 'Japanese', ko: 'Korean', zh: 'Chinese', id: 'Indonesian', nl: 'Dutch' };
@@ -5151,13 +5153,19 @@ async function openAiSettings() {
       ok: '', cancel: 'Done', choices: [
         { label: s.on ? 'Turn off' : 'Turn on', value: 'toggle', icon: s.on ? 'x' : 'check', cls: s.on ? '' : 'primary' },
         { label: s.note ? 'Edit note for callers' : 'Add a note for callers', value: 'note', icon: 'pencil' },
+        { label: `Answers after ${s.after || 15} seconds of ringing`, value: 'after', icon: 'hourglass' },
         { label: `Summaries in ${aiLangName(s.lang)}`, value: 'lang', icon: 'translate' },
       ] });
     if (!v) break;
-    const set = { on: s.on, note: s.note, lang: s.lang };
+    const set = { on: s.on, note: s.note, lang: s.lang, after: s.after || 15 };
     if (v === 'toggle') set.on = !s.on;
     if (v === 'note') { const n = await popup({ icon: 'pencil', title: 'Note for callers', text: 'What may your assistant tell people? E.g. “In class till 5. For urgent things, text me.” Leave empty to share nothing.', ok: 'Save', input: { value: s.note, placeholder: 'Optional', maxLength: 600 } }); if (n === null) continue; set.note = n; }
     if (v === 'lang') { const l = await aiPickLang('Summaries in', s.lang); if (!l) continue; set.lang = l; }
+    if (v === 'after') {
+      const a = await popup({ icon: 'hourglass', title: 'Answer calls after', text: 'How long a 1:1 call rings before your assistant picks up. While it talks, you can watch live and take the call.', ok: '', cancel: 'Cancel',
+        choices: [5, 10, 15, 20, 30, 45, 60].map(n => ({ value: String(n), label: `${n} seconds`, icon: n === set.after ? 'check' : null, cls: n === set.after ? 'primary' : '' })) });
+      if (!a) continue; set.after = +a;
+    }
     try { const r = await api('ai/settings', { room: 'general', set }); aiMine = { ...r.settings, available: r.available, langs: r.langs }; toast(v === 'toggle' ? (set.on ? 'Your AI assistant will answer calls you miss' : 'AI assistant off') : 'Saved'); } catch (e) { toast(e.message); }
   }
   renderSettings();
@@ -5176,14 +5184,13 @@ async function aiOfferAfterFail(room) {
   return true;
 }
 // a 1:1 call nobody picks up in 25 s: the assistant answers
-function aiNoAnswerWatch(lkRoom, room) {
+async function aiNoAnswerWatch(lkRoom, room) {
+  const as = await aiAssistantFor(room); if (!as?.on) return;
   setTimeout(async () => {
     if (callS.lk !== lkRoom || lkRoom.remoteParticipants.size) return;
-    const as = await aiAssistantFor(room);
-    if (!as?.on || callS.lk !== lkRoom || lkRoom.remoteParticipants.size) return;
     await callEnd(true);
     aiCallOpen(room, as.name);
-  }, 25_000);
+  }, Math.max(3, (as.after || 15) - 2) * 1000);          // it rang (call/start) a moment before connecting
 }
 
 // Speech: the phone's own recogniser and voice (Android app: native plugin; browsers: Web Speech)
@@ -5283,14 +5290,15 @@ async function aiCallLoop() {
     aiC.said.push({ who: 'caller', text });
   }
 }
-async function aiCallFinish() {
+async function aiCallFinish(takeover = null) {
   if (aiC.ended) return; aiC.ended = true;
   aiSpeech.stop(); aiC.typed?.('');
   clearInterval(aiC.timer);
   const { room, name, said, at } = aiC;
   aiC.o?.remove(); aiC.o = null;
   if (aiC.layer) { const l = aiC.layer; aiC.layer = null; dropLayer(l); }
-  try { const r = await api('ai/finish', { room, lang: aiSpeak(), said, secs: Math.round((Date.now() - at) / 1000) }); if (r.posted) toast(`Message left for ${name}`); } catch (e) { toast(e.message); }
+  if (takeover) { toast(`${name} picked up — joining the call`); callJoin(takeover); }
+  try { const r = await api('ai/finish', { room, lang: aiSpeak(), said, secs: Math.round((Date.now() - at) / 1000) }); if (r.posted && !takeover) toast(`Message left for ${name}`); } catch (e) { if (!takeover) toast(e.message); }
   if (room === current) repoll?.();
 }
 
@@ -5321,6 +5329,45 @@ function aiCallCard(m) {
   c.append(acts, tr, out);
   return c;
 }
+// Your assistant is on a call: watch it live (banner + sheet) and take the call. The caller's phone joins when you do.
+const aiLive = { a: null, d: null, seen: new Set() };
+function aiLiveUpdate(a, call) {
+  // the caller: the person picked up (started a call in this chat) → leave the assistant and join them
+  if (!aiC.ended && aiC.room === current && call && call.people?.some(p => p.uid !== me.uid)) return aiCallFinish(call);
+  const mine = a && a.for === me.uid ? a : null;
+  const was = aiLive.a; aiLive.a = mine;
+  let b = $('aiLiveBanner');
+  if (!mine) { b?.classList.add('hidden'); if (was && aiLive.d?.open) aiLiveSheet(); return; }
+  if (!b) { b = el('button', 'call-banner ai-live-banner'); b.id = 'aiLiveBanner'; b.type = 'button'; ($('adminBanner') || $('netBanner')).after(b); b.onclick = () => aiLiveSheet(true); }
+  b.classList.remove('hidden'); b.innerHTML = '';
+  b.append(icoEl('bot'), el('b', null, `${mine.byName} is talking to your assistant`), el('span', null, mine.thinking ? 'Live…' : 'Live'), el('em', null, 'Watch'));
+  if (!aiLive.seen.has(mine.at)) { aiLive.seen.add(mine.at); aiLiveSheet(true); }      // opens by itself once per call
+  else if (aiLive.d?.open) aiLiveSheet();
+}
+function aiLiveSheet(open = false) {
+  const a = aiLive.a;
+  if (!aiLive.d || open) {
+    const { d, inner } = sheet('aiLiveSheet', 'Your assistant is on a call');
+    aiLive.d = d; d.classList.add('ai-live');
+    inner.append(el('p', 'ai-live-who'), el('div', 'ai-log ai-live-log'), el('div', 'ai-live-acts'));
+    if (open) d.showModal();
+  }
+  const d = aiLive.d, who = d.querySelector('.ai-live-who'), log = d.querySelector('.ai-live-log'), acts = d.querySelector('.ai-live-acts');
+  if (!a) { who.textContent = 'The call has ended — the transcript is in the chat.'; acts.innerHTML = ''; const ok = el('button', 'btn primary block', 'OK'); ok.type = 'button'; ok.onclick = () => d.close(); acts.append(ok); return; }
+  who.innerHTML = ''; who.append(el('span', 'ai-live-dot'), `${a.byName} called. Your assistant is taking a message — watch live, or take the call.`);
+  const atEnd = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
+  log.innerHTML = '';
+  for (const s of a.said) { const p = el('p', 'ai-line ' + s.who); p.append(el('b', null, s.who === 'ai' ? 'Your assistant' : a.byName), el('span', null, s.text)); log.append(p); }
+  if (a.thinking) log.append(el('p', 'ai-line ai typing', '…'));
+  if (atEnd || open) log.scrollTop = log.scrollHeight;
+  if (!acts.childElementCount) {
+    const take = el('button', 'btn primary block with-ic'); take.type = 'button'; take.append(icoEl('phone'), 'Take the call');
+    take.onclick = () => { d.close(); callStart(false, false, true); };          // the caller's phone sees the call and joins
+    const later = el('button', 'btn ghost block', 'Let the assistant continue'); later.type = 'button'; later.onclick = () => d.close();
+    acts.append(take, later);
+  }
+}
+
 // Translate any message (shown under it; tap again to hide)
 async function translateMsg(elm, text) {
   const old = elm.querySelector('.msg-trans'); if (old) return old.remove();
