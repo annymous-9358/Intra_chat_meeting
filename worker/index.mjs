@@ -1,8 +1,23 @@
 // Cloudflare Workers entry: the web app (files from public/, packed in) and the /api server on one address,
 // data in D1, uploaded files in R2, and the background job (reminders, scheduled messages, step sync, leaderboards) on a Cron Trigger.
 import { handle, runScheduler } from '../lib/chat.mjs';
+import { wakeOnChange } from '../lib/core.mjs';
 import { d1Adapter } from '../lib/stores/d1.mjs';
 import ASSETS from './assets.gen.mjs';
+export { RoomHub } from './hub.mjs';
+
+// Tell a chat's WebSocket hub that it changed (in the background; a hub nobody listens to just returns)
+const notifyHub = (env, ctx) => env.ROOMS ? (room, v, m) => ctx.waitUntil(env.ROOMS.get(env.ROOMS.idFromName(room)).fetch('https://hub/notify', { method: 'POST', body: JSON.stringify({ t: 'v', v, m }) }).catch(() => {})) : undefined;
+// Open a chat's socket: a one-time ticket from /api/ws/ticket (checked and used up here), then the hub takes over
+async function openSocket(req, url, env) {
+  if (req.headers.get('upgrade')?.toLowerCase() !== 'websocket' || !env.ROOMS) return new Response('Expected a WebSocket', { status: 426 });
+  const id = url.searchParams.get('t') || '';
+  if (!/^[a-f0-9]{32}$/.test(id)) return new Response('Bad ticket', { status: 403 });
+  const store = d1Adapter(env.DB, env.FILES), t = await store.get(`wst/${id}`);
+  if (!t || t.exp < Date.now()) return new Response('Ticket expired', { status: 403 });
+  await store.del(`wst/${id}`);
+  return env.ROOMS.get(env.ROOMS.idFromName(t.room)).fetch(req);
+}
 
 // The web app's files (packed from public/ at build time)
 const decoded = new Map();
@@ -26,6 +41,7 @@ export default {
   async fetch(req, env, ctx) {
     const url = new URL(req.url);
     if (!url.pathname.startsWith('/api/')) return serveAsset(req, url);
+    if (url.pathname === '/api/ws') return openSocket(req, url, env);
     const t0 = Date.now(), qs = [];                                  // each call to D1: [ms, statements] (reported in Server-Timing)
     const res = await handle(req, d1Adapter(env.DB, env.FILES, { onQuery: (ms, n) => qs.push([ms, n]) }), {
       giphyKey: env.GIPHY_API_KEY,
@@ -37,6 +53,8 @@ export default {
       workersAi: env.AI,                             // AI call assistant and translation: Workers AI's free daily allowance
       anthropicKey: clean(env.ANTHROPIC_API_KEY),   // optional: use Claude instead (set it as a secret)
       livekit: { url: env.LIVEKIT_URL, apiKey: env.LIVEKIT_API_KEY, apiSecret: env.LIVEKIT_API_SECRET },
+      onRoomChange: notifyHub(env, ctx),             // live updates: the chat's WebSocket hub tells open phones at once
+      wsEnabled: !!env.ROOMS,
       // A waiting poll wakes at once for changes made in this Worker instance; for changes made in another instance
       // it checks D1, and every check costs CPU time (the free plan allows 10 ms per request). So it checks every
       // second for the first 2 s, then every 3 s, for up to 15 s.
@@ -49,6 +67,6 @@ export default {
     return out;
   },
   async scheduled(event, env, ctx) {
-    ctx.waitUntil(runScheduler(d1Adapter(env.DB, env.FILES), { vapidEnv: vapid(env), origin: env.VAPID_SUBJECT || '', health: health(env) }));
+    ctx.waitUntil(runScheduler(wakeOnChange(d1Adapter(env.DB, env.FILES), notifyHub(env, ctx)), { vapidEnv: vapid(env), origin: env.VAPID_SUBJECT || '', health: health(env) }));
   },
 };

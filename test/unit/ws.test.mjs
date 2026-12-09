@@ -1,0 +1,27 @@
+// Live updates: one-time WebSocket tickets, and every chat change (with a new message riding along) reaches the hub hook
+import { ok } from '../helpers.mjs';
+import { handle } from '../../lib/chat.mjs';
+const m = new Map();
+const store = { list: async p => [...m.keys()].filter(k => k.startsWith(p)), get: async k => structuredClone(m.get(k) ?? null), set: async (k, v) => { m.set(k, structuredClone(v)); }, del: async k => { m.delete(k); }, setFile: async () => {}, getFile: async () => null, delFile: async () => {} };
+const events = [];
+let opts = { pushSender: async () => {} };
+const call = async (route, body = {}, u) => { const r = await handle(new Request('https://x/api/' + route, { method: 'POST', headers: { authorization: 'Bearer ' + u.token, 'x-chat-device': 'w'.repeat(0) + 'a'.repeat(32) }, body: JSON.stringify(body) }), store, opts); return [r.status, await r.json()]; };
+const signup = async (un, name) => { const r = await handle(new Request('https://x/api/auth/signup', { method: 'POST', body: JSON.stringify({ username: un, name, password: 'secret1' }) }), store, opts); const d = await r.json(); return { token: d.token, uid: d.user.uid }; };
+const A = await signup('wsa', 'Kunik'), B = await signup('wsb', 'Sejal');
+await call('friends/request', { room: 'general', uid: B.uid }, A); await call('friends/respond', { room: 'general', uid: A.uid, accept: true }, B);
+const [, dm] = await call('friends/dm', { room: 'general', uid: B.uid }, A); const room = dm.room;
+let [s, d] = await call('ws/ticket', { room }, A); ok(s === 501 && d.code === 'no_ws', 'without hubs (LAN / Netlify) the app is told to keep long-polling');
+opts = { pushSender: async () => {}, wsEnabled: true, onRoomChange: (r, v, msg) => events.push({ r, v, msg }) };
+[s, d] = await call('ws/ticket', { room }, A);
+const id = d.url?.split('t=')[1];
+ok(s === 200 && /^[a-f0-9]{32}$/.test(id) && m.get('wst/' + id)?.room === room && m.get('wst/' + id).uid === A.uid && m.get('wst/' + id).exp > Date.now(), 'a one-time ticket for this chat (the login token stays out of the address)');
+const C = await signup('wsc', 'Chin');
+await call('friends/request', { room: 'general', uid: C.uid }, B); await call('friends/respond', { room: 'general', uid: B.uid, accept: true }, C);
+const [, dm2] = await call('friends/dm', { room: 'general', uid: C.uid }, B);
+const [s2] = await call('ws/ticket', { room: dm2.room }, A); ok(s2 === 403, 'no ticket for someone else’s 1:1 chat');
+events.length = 0;
+await call('send', { room, text: 'hello live', cid: 'c1' }, B);
+const withMsg = events.find(e => e.r === room && e.msg);
+ok(withMsg && withMsg.msg.text === 'hello live' && withMsg.msg.cid === 'c1' && !('dev' in withMsg.msg) && withMsg.v, 'a new message rides along with its chat’s change signal (no device ids)');
+events.length = 0;
+await call('typing', { room }, A); ok(events.some(e => e.r === room && !e.msg), 'typing signals a change too (without a message)');

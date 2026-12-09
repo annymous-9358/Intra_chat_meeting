@@ -33,3 +33,12 @@ enabled = true
 # Workers AI: the AI call assistant and translation (free daily allowance on the free plan, no key needed)
 [ai]
 binding = "AI"
+
+# Live updates: one WebSocket hub (a Durable Object, SQLite-backed — the kind the free plan includes) per chat
+[[durable_objects.bindings]]
+name = "ROOMS"
+class_name = "RoomHub"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["RoomHub"]

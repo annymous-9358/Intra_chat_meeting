@@ -123,7 +123,8 @@ const lastRead = store.json('ic-read', {});          // room -> newest message k
 let rooms = [], current = null;
 let since = '', version = '', seen = new Set(), pending = new Map(), replyTo = null;
 let receipts = [], acked = { delivered: '', read: '' }, openReceipts = new Set();
-let ctrl = null, pollTimer = null, polling = false, session = 0, failures = 0, lastTyping = 0, primed = 0;   // primed: the session whose first poll has come back
+let ctrl = null, pollTimer = null, polling = false, session = 0, failures = 0, lastTyping = 0, primed = 0;
+const hub = { ws: null, room: null, live: false, again: false, tries: 0, ping: 0, retryT: 0, off: false };   // live updates (see hubConnect)   // primed: the session whose first poll has come back
 let group = null;                                    // info about the current group (null for #general)
 let lastRendered = null, unseenBelow = 0, presenceCache = [], roomsTimer = null;
 let readMark = '', unreadDiv = null;          // what was read when the chat opened; the "N unread messages" divider
@@ -612,6 +613,7 @@ async function openRoom(room, force) {
   if (info.geo) startLocation();
   tellSW(); swPost({ type: 'read', room });
   poll(session);
+  hubConnect(room);                                      // live updates over a WebSocket (falls back to long polls)
   if (walkieListening()) startBackgroundAudio();         // walkie-talkie auto-play stays alive in the background
   if (finePointer) $('text').focus();
 }
@@ -619,7 +621,7 @@ function leaveRoom() {
   session++; clearTimeout(pollTimer); ctrl?.abort(); polling = false;
   stopLocation(); stopAllAudio(); closeWalkie(); stopBackgroundAudio(); lkLeave(); groupMap.destroy();
   if (current) markRead(current, since);
-  current = null; group = null; tellSW(); applySecure();
+  current = null; group = null; tellSW(); applySecure(); hubClose();
 }
 let chatLayer = null;
 function closeChatUI() {
@@ -674,6 +676,42 @@ function saveRoomCache() {
   }, 1500);
 }
 
+/* ---------------- Live updates: a WebSocket per open chat ---------------- */
+// The chat's hub (on Cloudflare) says "something changed" the moment it does; the app then fetches just the news.
+// Without a socket (blocked network, or a server without hubs) the long-poll loop below does the job as before.
+const HUB_SAFETY_MS = 15_000;                            // with a live socket, still check in now and then (keeps you "online")
+async function hubConnect(room) {
+  hubClose();
+  if (hub.off || !window.WebSocket) return;
+  hub.room = room;
+  let t; try { t = await api('ws/ticket', { room }); } catch (e) { if (e.code === 'no_ws') { hub.off = true; return; } return hubRetry(room); }
+  if (current !== room || hub.ws) return;
+  let ws; try { ws = new WebSocket(location.origin.replace(/^http/, 'ws') + t.url); } catch { return hubRetry(room); }
+  hub.ws = ws;
+  ws.onopen = () => { if (hub.ws !== ws) return; hub.live = true; hub.tries = 0; hub.ping = setInterval(() => { try { ws.send('ping'); } catch {} }, 25_000); repoll(); };
+  ws.onmessage = e => {
+    if (hub.ws !== ws || e.data === 'pong') return;
+    let d = null; try { d = JSON.parse(e.data); } catch {}
+    if (d?.m && d.m.room === current && !seen.has(d.m.key)) hubShow(d.m);            // the new message itself: show it now
+    hubPoke();                                                                        // and fetch the rest (ticks, edits…)
+  };
+  ws.onclose = () => { if (hub.ws !== ws) return; clearInterval(hub.ping); hub.ws = null; const was = hub.live; hub.live = false; if (current === room) { hubRetry(room); if (was) repoll(); } };
+}
+function hubRetry(room) { if (hub.off) return; clearTimeout(hub.retryT); const d = Math.min(30_000, 1000 * 2 ** hub.tries++); hub.retryT = setTimeout(() => { if (current === room && !hub.ws) hubConnect(room); }, d); }
+function hubClose() { clearTimeout(hub.retryT); clearInterval(hub.ping); const ws = hub.ws; hub.ws = null; hub.live = false; hub.tries = 0; try { ws?.close(1000); } catch {} }
+// a message that came with the socket's signal: shown at once; the poll still moves `since` (so nothing is ever skipped)
+function hubShow(m) {
+  const wasNear = nearBottom();
+  seen.add(m.key);
+  const el = m.cid && pending.get(m.cid);
+  if (el) { pending.delete(m.cid); el.classList.remove('pending'); el._msg = m; el.dataset.key = m.key; return; }
+  render(m);
+  if (!isMine(m)) notify(m);
+  if (wasNear) scrollDown(true); else if (!isMine(m) && !m.sys) { unseenBelow++; updateToBottom(); }
+}
+function hubPoke() { if (!current) return; if (polling) { hub.again = true; return; } clearTimeout(pollTimer); poll(session); }
+window.addEventListener('online', () => { if (current && !hub.ws) hubConnect(current); });
+
 /* ---------------- Long-poll loop ---------------- */
 async function poll(mySession) {
   if (polling || mySession !== session) return;
@@ -682,7 +720,7 @@ async function poll(mySession) {
   const myCtrl = ctrl;
   // the first request of a room returns at once; after that, wait for changes — also in a room with no messages yet
   // (no version), which used to re-ask nonstop. The server caps the wait: 7 s on Netlify.
-  const wait = primed === mySession && !pollNow ? 25000 : 0;
+  const wait = primed === mySession && !pollNow && !hub.live ? 25000 : 0;      // with live updates the socket says when to ask
   pollNow = false;
   const pollStart = Date.now();
   const watchdog = setTimeout(() => myCtrl.abort(), wait + 15000);
@@ -758,7 +796,8 @@ async function poll(mySession) {
     if (ctrl === myCtrl) polling = false;
     if (mySession === session) {
       clearTimeout(pollTimer);
-      const delay = failures ? Math.min(1000 * 2 ** failures, 15000) : (document.hidden && !walkieListening() ? 3000 : 0);
+      const delay = failures ? Math.min(1000 * 2 ** failures, 15000) : hub.live ? (hub.again ? 0 : HUB_SAFETY_MS) : (document.hidden && !walkieListening() ? 3000 : 0);
+      hub.again = false;
       // Re-poll straight away without a timer: browsers slow timers down in background tabs
       if (delay === 0) Promise.resolve().then(() => poll(mySession));
       else pollTimer = setTimeout(() => poll(mySession), delay);
@@ -815,8 +854,10 @@ function render(m, isPending) {
   if (m.sys) {          // celebration / challenge notes: a centred pill, tap to open the step challenge
     const s = document.createElement('button'); s.className = 'sys-msg'; s.type = 'button'; s.dataset.key = m.key; s._msg = m;
     const tx = document.createElement('span'), tm = document.createElement('small'); tx.textContent = m.text; tm.textContent = timeLabel(m.ts);
-    s.append(icoEl(m.sys === 'steps' ? 'footprints' : m.sys === 'game' ? 'sparkles' : m.sys === 'fun' ? 'pencil' : m.sys === 'call' ? 'phone' : 'info'), tx, tm);
-    s.onclick = () => m.sys === 'game' ? openGame() : m.sys === 'fun' ? (m.ref?.startsWith('/api/file/') ? funPreview(m.ref) : m.ref ? funReplay(m.ref) : openFun()) : m.sys === 'call' ? (callS.info ? callJoin(callS.info) : toast('This call has ended')) : openSteps();
+    s.append(icoEl(m.sys === 'steps' ? 'footprints' : m.sys === 'game' ? 'sparkles' : m.sys === 'fun' ? 'pencil' : m.sys === 'call' ? 'phone' : m.sys === 'secure' ? 'lock' : 'info'), tx, tm);
+    // each kind of note opens its own thing (an unknown kind opens nothing)
+    s.onclick = () => m.sys === 'game' ? openGame() : m.sys === 'fun' ? (m.ref?.startsWith('/api/file/') ? funPreview(m.ref) : m.ref ? funReplay(m.ref) : openFun())
+      : m.sys === 'call' ? (callS.info ? callJoin(callS.info) : toast('This call has ended')) : m.sys === 'steps' ? openSteps() : m.sys === 'secure' ? secureInfo() : null;
     box.append(s); lastRendered = { who: null, ts: m.ts, day };
     return s;
   }
@@ -5334,6 +5375,14 @@ function applySecure() {
   if (!b) { b = el('div', 'secure-banner'); b.id = 'secureBanner'; b.setAttribute('role', 'status'); ($('adminBanner') || $('netBanner')).after(b); }
   b.classList.remove('hidden'); b.innerHTML = '';
   b.append(icoEl('lock'), el('span', null, isNativeApp() ? 'Screenshots are blocked in this chat' : 'Screenshot blocking is on — it works in the Android app; this browser can’t block screenshots'));
+}
+// tapping the "turned on / off screenshot blocking" note: what it means here, and the switch
+async function secureInfo() {
+  const on = !!group?.secure, can = group && (group.dm || group.isAdmin);
+  const v = await popup({ icon: 'lock', title: on ? 'Screenshots are blocked in this chat' : 'Screenshots are allowed in this chat',
+    text: on ? (isNativeApp() ? 'On this phone, screenshots and screen recording are blocked in this chat.' : 'The Intra Chat Android app blocks screenshots in this chat. This browser can’t block them.') : 'Anyone in this chat can take screenshots.',
+    ok: can ? (on ? 'Allow screenshots' : 'Block screenshots') : 'OK', cancel: can ? 'Close' : '' });
+  if (v && can) toggleSecure();
 }
 async function toggleSecure() {
   const on = !group?.secure;
