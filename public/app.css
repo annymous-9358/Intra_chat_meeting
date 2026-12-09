@@ -2046,3 +2046,33 @@ dialog.ai-live .ai-line.typing { opacity: .6; }
 .greet-rec.on { background: #e5484d; animation: ai-pulse 1.1s ease-in-out infinite; }
 .greet-status { margin: 12px 0 16px; color: var(--muted); font-size: 14px; }
 .greet-sheet .btn-row { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }
+
+/* Chat list header: your avatar (your story + profile) instead of a "name · @username" line */
+.me-line { display: none; }
+.me-story { flex: none; border: 0; background: none; padding: 0; margin: 0 2px 0 4px; display: grid; place-items: center; cursor: pointer; }
+.me-story .story-ring { --s: 36px; padding: 2px; }
+.me-story .story-ring.none { padding: 0; }
+.me-story .story-ring .avatar { font-size: 13px; border-width: 2px; }
+.me-story .story-plus { width: 17px; height: 17px; right: -4px; bottom: -3px; border-width: 2px; }
+.me-story .story-plus svg { width: 10px; height: 10px; }
+.list-bar .me-story .story-plus { border-color: var(--surface); }
+/* friends' stories: a compact row, only when there are any */
+.story-bar { padding: 2px 14px 8px; gap: 12px; }
+.story-bar .story-ring { --s: 56px; }
+.story-bar .story-item { width: 60px; }
+/* a story ring on a friend's avatar in the chat list (tap the avatar to watch) */
+.room-list .avatar.has-story { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4.5px var(--brand); cursor: pointer; }
+.room-list .avatar.has-story.seen { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--line); }
+
+/* iOS: a large title, soft filter pills, iMessage-like composer */
+:root[data-style="ios"] .list-bar .logo-mark { display: none !important; }
+:root[data-style="ios"] .list-bar .wordmark { font-size: 34px; font-weight: 800; letter-spacing: -.035em; line-height: 1.05; }
+:root[data-style="ios"] .list-bar { padding-bottom: 6px; }
+:root[data-style="ios"] .fab { right: 92px; }
+:root[data-style="ios"] .chip-btn { background: rgba(118, 118, 128, .12); color: var(--text); border: 0; font-weight: 600; }
+:root[data-style="ios"] .chip-btn.on { background: var(--brand); color: #fff; }
+:root[data-style="ios"] .chat-bar .back svg { width: 26px; height: 26px; stroke-width: 2.6; }
+:root[data-style="ios"] #sendBtn { background: var(--brand); color: #fff; width: 34px; height: 34px; }
+:root[data-style="ios"] #sendBtn svg { width: 20px; height: 20px; stroke: #fff; stroke-width: 2.6; fill: none; }
+:root[data-style="ios"] .input-wrap { border-color: var(--sep); background: var(--surface); }
+:root[data-style="ios"] .input-wrap textarea::placeholder { color: var(--muted); }

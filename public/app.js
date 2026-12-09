@@ -437,7 +437,7 @@ function enterApp() {
   clearInterval(roomsTimer);
   roomsTimer = setInterval(() => { if (document.hidden) return; if (!current) refreshRooms(); loadFriends(); if (Date.now() - storiesAt > 60000) loadStories(); }, 15000);
   loadStories();
-  setupServiceWorker(); updateNotifBanner(); loadFriends(); renderSettings(); loadPrivacy(); loadAiSettings().then(() => { if ($('settingsBody')?.childElementCount) renderSettings(); });
+  setupServiceWorker(); updateNotifBanner(); loadFriends(); renderSettings(); paintMeStory(); loadPrivacy(); loadAiSettings().then(() => { if ($('settingsBody')?.childElementCount) renderSettings(); });
   if (nativeApp()) { setupNativePush(); configureStepSync(); configureNativeWalkie(); }
 }
 // Which messages we've read per chat → the server answers with unread counts for the list
@@ -528,6 +528,11 @@ function renderRooms() {
     li.className = (r.room === current ? 'active ' : '') + (n ? 'unread' : '');
     const b = document.createElement('button');
     const av = document.createElement('div'); av.className = 'avatar'; paintAvatar(av, r.title || r.room, { ...r, photo: r.dm ? r.peer?.photo : r.photo });
+    const sp = r.dm && r.peer?.uid && storyFeed.people.find(p => !p.mine && !p.muted && p.uid === r.peer.uid && p.stories.length);
+    if (sp) {                     // a friend's story: a ring on their avatar; tap the avatar to watch, the row to chat
+      av.classList.add('has-story'); av.classList.toggle('seen', !!sp.allSeen); av.setAttribute('role', 'button'); av.setAttribute('aria-label', `${sp.name}’s story`);
+      av.onclick = e => { e.stopPropagation(); openStories(sp.uid); };
+    }
     const meta = document.createElement('div'); meta.className = 'room-meta';
     const top = document.createElement('div'); top.className = 'room-top';
     const t = document.createElement('b'); t.textContent = r.title || '#' + r.room;
@@ -2454,6 +2459,7 @@ function openChatMenu(anchor) {
   items.push({ icon: 'sparkles', label: game && game.phase !== 'over' ? `Game: ${game.name}` : 'Games', onClick: () => game && game.phase !== 'over' ? openGame() : openGamePicker() });
   items.push({ icon: 'footprints', label: group?.dm ? 'Step duel' : 'Step challenge', onClick: openSteps });
   items.push({ icon: 'pencil', label: 'Fun mode', onClick: openFun });
+  items.push({ icon: privacyOn() ? 'eyeOff' : 'eye', label: privacyOn() ? 'Privacy mode: on' : 'Privacy mode (blur messages)', onClick: togglePrivacy });
   items.push({ icon: '🎨', label: 'Wallpaper', onClick: () => openWallpaper(current) });
   items.push({ icon: isMuted(current) ? '🔔' : '🔕', label: isMuted(current) ? 'Unmute notifications' : 'Mute notifications', onClick: () => pushActive || isMuted(current) ? muteGroup() : enableNotifications() });
   items.push({ icon: '📻', label: walkie.on ? 'Close walkie-talkie' : 'Walkie-talkie', onClick: () => $('walkieBtn').click() });
@@ -2667,8 +2673,12 @@ const STYLES = [
     pv: { light: { bg: '#fff', bar: '#fff', ink: '#111', inB: '#f2f2f2', outB: '#111', line: '#eee' }, dark: { bg: '#0a0a0a', bar: '#0a0a0a', ink: '#f5f5f5', inB: '#1a1a1a', outB: '#f5f5f5', line: '#1d1d1d' } } },
 ];
 const appStyle = () => STYLES.some(x => x.id === store.get('ic-style')) ? store.get('ic-style') : 'classic';
+const BACK_ARROW = '<svg viewBox="0 0 24 24"><path d="M19 12H5M11 18l-6-6 6-6"/></svg>', BACK_CHEVRON = '<svg viewBox="0 0 24 24"><path d="M15 4l-8 8 8 8"/></svg>';
+const SEND_PLANE = '<svg viewBox="0 0 24 24"><path d="M4 12l16-8-6 16-3-7-7-1z" fill="currentColor"/></svg>', SEND_UP = '<svg viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></svg>';
 function applyTheme() {
   const t = store.get('ic-theme') || 'system', st = appStyle();
+  if ($('backBtn')) $('backBtn').innerHTML = st === 'ios' ? BACK_CHEVRON : BACK_ARROW;
+  if ($('sendBtn')) $('sendBtn').innerHTML = st === 'ios' ? SEND_UP : SEND_PLANE;
   if (t === 'system') delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = t;
   if (st === 'classic') delete document.documentElement.dataset.style; else document.documentElement.dataset.style = st;
   const dark = t === 'dark' || (t === 'system' && matchMedia('(prefers-color-scheme: dark)').matches);
@@ -3208,11 +3218,33 @@ function renderStoryBar() {
     const r = storyAvatar(p); if (extra) r.append(extra);
     b.append(r, el('span', null, label)); b.title = label; bar.append(b); return b;
   };
-  const plus = el('span', 'story-plus');
-  plus.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6v12M6 12h12"/></svg>';
-  plus.onclick = e => { e.stopPropagation(); openStoryComposer(); };
-  item(mine, mine.stories.length ? 'Your story' : 'Add story', () => mine.stories.length ? openStories(me.uid) : openStoryComposer(), plus);
-  for (const p of storyFeed.people) if (!p.mine) item(p, p.name.split(' ')[0], () => openStories(p.uid));
+  // friends' stories only (new ones first); the row is gone when there are none — yours lives on your avatar up top
+  const others = storyFeed.people.filter(p => !p.mine && p.stories.length).sort((a, b) => (!!a.allSeen - !!b.allSeen) || (!!a.muted - !!b.muted));
+  for (const p of others) item(p, p.name.split(' ')[0], () => openStories(p.uid));
+  bar.classList.toggle('hidden', !others.length);
+  paintMeStory(mine);
+  if (rooms?.length) renderRooms();
+}
+// your avatar in the chat list header: your story (ring) + add; tap for story / profile
+function paintMeStory(mine = storyFeed.people.find(p => p.mine)) {
+  let b = $('meStoryBtn');
+  if (!b) {
+    b = el('button', 'me-story'); b.id = 'meStoryBtn'; b.type = 'button';
+    b.onclick = async () => {
+      const m = storyFeed.people.find(p => p.mine), n = m?.stories.length || 0;
+      const v = await popup({ icon: 'user', title: me.name, text: '@' + me.username, ok: '', cancel: 'Close', choices: [
+        { label: n ? 'Add to your story' : 'Add a story', value: 'add', icon: 'plus', cls: 'primary' },
+        ...(n ? [{ label: `View your story (${n})`, value: 'view', icon: 'eye' }] : []),
+        { label: 'Your profile', value: 'profile', icon: 'user' }] });
+      if (v === 'add') openStoryComposer(); else if (v === 'view') openStories(me.uid); else if (v === 'profile') showProfile(me.uid);
+    };
+    $('listMenuBtn').before(b);
+  }
+  const p = mine || { name: me.name, photo: me.photo, stories: [], allSeen: true };
+  b.innerHTML = ''; b.setAttribute('aria-label', p.stories.length ? 'Your story and profile' : 'Add a story, or your profile');
+  const r = storyAvatar({ ...p, name: me.name, photo: me.photo });
+  if (!p.stories.length) { const plus = el('span', 'story-plus'); plus.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6v12M6 12h12"/></svg>'; r.append(plus); }
+  b.append(r);
 }
 
 /* --- viewer --- */
@@ -5781,8 +5813,7 @@ function togglePrivacy() {
 }
 {
   // eye button in the chat header
-  const b = document.createElement('button'); b.className = 'icon-btn'; b.id = 'privacyBtn'; b.type = 'button'; b.setAttribute('aria-label', 'Privacy mode');
-  b.onclick = togglePrivacy; $('walkieBtn').before(b);
+  // (privacy mode lives in the chat's ⋮ menu and in Settings — the header keeps only call, walkie-talkie and the menu)
   // tap to peek at one message (re-blurs after 5 s)
   $('messages').addEventListener('click', e => {
     if (!privacyOn()) return;
