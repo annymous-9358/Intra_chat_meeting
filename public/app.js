@@ -618,7 +618,7 @@ function leaveRoom() {
   session++; clearTimeout(pollTimer); ctrl?.abort(); polling = false;
   stopLocation(); stopAllAudio(); closeWalkie(); stopBackgroundAudio(); lkLeave(); groupMap.destroy();
   if (current) markRead(current, since);
-  current = null; group = null; tellSW();
+  current = null; group = null; tellSW(); applySecure();
 }
 let chatLayer = null;
 function closeChatUI() {
@@ -817,6 +817,7 @@ function render(m, isPending) {
     else if (!m.replyTo && !m.fwd) el.classList.add('photo-top');                        // picture flush at the top, caption below
   }
   if (m.vnote) { el.append(vnoteEl(m)); el.classList.add('vnote-msg'); }
+  if (m.once) { el.classList.add('once-msg'); el.append(onceEl(m, mine)); }
   if (m.audio) {
     el.append(voicePlayer(m.audio, m.localUrl));
     if (!mine && !isPending) {          // 🎙 hold here to answer with a voice message that quotes this one
@@ -1018,19 +1019,19 @@ $('composer').onsubmit = e => {
   if (!finePointer) text.focus();
 };
 
-async function sendMessage({ text: body = '', gif, audio, upload: file, localUrl }) {
+async function sendMessage({ text: body = '', gif, audio, upload: file, localUrl, once = false }) {
   dropUnread();                                     // replying means you've seen them (like WhatsApp)
   if (group?.me && !group.me.canChat) { toast('You can’t send messages here right now'); return; }
   const cid = Math.random().toString(36).slice(2) + Date.now().toString(36);
   const reply = replyTo; cancelReply();
-  const el = render({ uid: me.uid, name: me.name, text: body, gif, audio, localUrl, ts: Date.now(), replyTo: reply || undefined }, true);
+  const el = render(once ? { uid: me.uid, name: me.name, text: '', once: { kind: 'photo' }, ts: Date.now() } : { uid: me.uid, name: me.name, text: body, gif, audio, localUrl, ts: Date.now(), replyTo: reply || undefined }, true);
   pending.set(cid, el); scrollDown(true);
   try {
     if (file) {
       const url = await upload(file);
       if (gif) gif = { ...gif, url }; if (audio) audio = { ...audio, url };
     }
-    const { message } = await api('send', { text: body, gif, audio, cid, replyTo: reply, loc: geo.loc });
+    const { message } = await api('send', once ? { gif, once: true, cid, loc: geo.loc } : { text: body, gif, audio, cid, replyTo: reply, loc: geo.loc });
     if (pending.has(cid)) { pending.delete(cid); confirmPending(el, message); }
   } catch (err) {
     pending.delete(cid); el.remove();
@@ -1243,7 +1244,8 @@ $('gifFile').onchange = async () => {
   const dims = await new Promise(res => { const i = new Image(); i.onload = () => res({ w: i.naturalWidth, h: i.naturalHeight }); i.onerror = () => res({}); i.src = localUrl; });
   if (!dims.w) return toast('That doesn’t look like an image');
   closeGifs();
-  sendMessage({ gif: { ...dims, title: file.name.slice(0, 80) }, upload: up, localUrl });
+  const once = onceNext; setOnceNext(false);
+  sendMessage({ gif: { ...dims, title: once ? '' : file.name.slice(0, 80) }, upload: up, localUrl, once });
 };
 const hideViewer = () => { if (!$('viewer').classList.contains('hidden')) closeLayer(viewerLayer, () => $('viewer').classList.add('hidden')); };
 $('viewer').onclick = hideViewer;
@@ -1291,6 +1293,7 @@ function getLocationOnce() {
 function setGroup(g) {
   const wasGeo = !!group?.geo;
   group = g || null;
+  applySecure();
   if (group?.geo && !wasGeo) startLocation();
   if (group) {
     const r = roomInfo(current);
@@ -1712,6 +1715,7 @@ function applyEdit(key) {
   const e = edits[key]; if (!e) return;
   const el = [...$('messages').children].find(x => x.dataset.key === key); if (!el) return;
   if (el.classList.contains('ai-card')) { if (e.rsvp) paintRequests(el); return; }
+  if (el.classList.contains('once-msg') && e.opened) { el.querySelector('.once')?.replaceWith(onceEl(el._msg, isMine(el._msg))); return; }
   if (e.deleted && !el.classList.contains('deleted')) {
     el.classList.add('deleted'); el.classList.remove('media-only');
     el.querySelectorAll('.gif, .voice, .body, .quote').forEach(n => n.remove());
@@ -2463,6 +2467,7 @@ function openChatMenu(anchor) {
   items.push({ icon: 'footprints', label: group?.dm ? 'Step duel' : 'Step challenge', onClick: openSteps });
   items.push({ icon: 'pencil', label: 'Fun mode', onClick: openFun });
   items.push({ icon: privacyOn() ? 'eyeOff' : 'eye', label: privacyOn() ? 'Privacy mode: on' : 'Privacy mode (blur messages)', onClick: togglePrivacy });
+  if (group && current !== 'general' && (group.dm || group.isAdmin)) items.push({ icon: 'lock', label: group.secure ? 'Allow screenshots' : 'Block screenshots', onClick: toggleSecure });
   items.push({ icon: '🎨', label: 'Wallpaper', onClick: () => openWallpaper(current) });
   items.push({ icon: isMuted(current) ? '🔔' : '🔕', label: isMuted(current) ? 'Unmute notifications' : 'Mute notifications', onClick: () => pushActive || isMuted(current) ? muteGroup() : enableNotifications() });
   items.push({ icon: '📻', label: walkie.on ? 'Close walkie-talkie' : 'Walkie-talkie', onClick: () => $('walkieBtn').click() });
@@ -5064,7 +5069,9 @@ async function recordVnote() {
   const btn = (cls, icon, label) => { const b = el('button', 'vnote-b ' + cls); b.type = 'button'; b.innerHTML = svgFor(icon); b.setAttribute('aria-label', label); b.title = label; return b; };
   const close = btn('x', 'x', 'Cancel'), flip = btn('flip', 'flip', 'Switch camera'), recB = btn('rec', 'video', 'Record'), redo = btn('redo hidden', 'flip', 'Record again'), send = btn('send hidden', 'send', 'Send');
   redo.innerHTML = svgFor('x'); redo.setAttribute('aria-label', 'Discard and record again');
-  ctl.append(close, flip, redo, recB, send);
+  const once1 = el('button', 'vnote-b once-t'); once1.type = 'button'; once1.textContent = '1'; once1.title = 'View once'; once1.setAttribute('aria-label', 'View once'); once1.setAttribute('aria-pressed', 'false');
+  once1.onclick = () => { const on = once1.getAttribute('aria-pressed') !== 'true'; once1.setAttribute('aria-pressed', String(on)); once1.classList.toggle('on', on); toast(on ? 'View once: they can watch it one time' : 'View once off'); };
+  ctl.append(close, flip, redo, recB, once1, send);
   o.append(view, status, ctl); document.body.append(o);
   const layer = pushLayer(() => finish());
   const c = ring.querySelector('circle');
@@ -5102,7 +5109,7 @@ async function recordVnote() {
     send.disabled = true; status.textContent = 'Sending…';
     try {
       const u = await upload(new File([blob], 'video-message.' + (blob.type.includes('mp4') ? 'mp4' : 'webm'), { type: blob.type.split(';')[0] }), 'video', room);
-      await api('send', { room, vnote: { url: u, dur: blob.secs } });
+      await api('send', { room, vnote: { url: u, dur: blob.secs }, once: once1.getAttribute('aria-pressed') === 'true' || undefined });
       finish(); if (room === current) repoll?.();
     } catch (e) { toast(e.message); send.disabled = false; status.textContent = 'Couldn’t send — try again'; }
   };
@@ -5112,6 +5119,68 @@ async function recordVnote() {
   // the camera button in the message box (hidden while you type, like the mic)
   const b = document.createElement('button'); b.type = 'button'; b.className = 'icon-btn in-btn'; b.id = 'vnoteBtn'; b.setAttribute('aria-label', 'Record a video message'); b.title = 'Video message';
   b.innerHTML = svgFor('camera'); b.onclick = recordVnote; $('gifBtn').after(b);
+}
+
+/* ---------------- View once & screenshot blocking ---------------- */
+// Screenshot blocking: the Android app blocks screenshots / screen recording while a chat that asks for it (or a
+// view-once photo) is on screen. Browsers and iPhones can't block them — the chat says so.
+let onceViewing = false;
+function applySecure() {
+  const on = !!(current && group?.secure) || onceViewing;
+  if (isNativeApp()) window.Capacitor.nativePromise('Secure', 'set', { on }).catch(() => {});
+  let b = $('secureBanner');
+  if (!(current && group?.secure)) { b?.classList.add('hidden'); return; }
+  if (!b) { b = el('div', 'secure-banner'); b.id = 'secureBanner'; b.setAttribute('role', 'status'); ($('adminBanner') || $('netBanner')).after(b); }
+  b.classList.remove('hidden'); b.innerHTML = '';
+  b.append(icoEl('lock'), el('span', null, isNativeApp() ? 'Screenshots are blocked in this chat' : 'Screenshot blocking is on — it works in the Android app; this browser can’t block screenshots'));
+}
+async function toggleSecure() {
+  const on = !group?.secure;
+  if (on && !(await popup({ icon: 'lock', title: 'Block screenshots in this chat?', text: `Everyone using the Intra Chat Android app won’t be able to take screenshots or record the screen in this chat. Browsers and iPhones can’t block screenshots, and nobody can stop a photo taken with another phone.`, ok: 'Block screenshots' }))) return;
+  try { await api('secure', { room: current, on }); group.secure = on; applySecure(); repoll?.(); toast(on ? 'Screenshots blocked in this chat' : 'Screenshots allowed again'); } catch (e) { toast(e.message); }
+}
+// the "view once" switch for the next photo from the gallery (in the photo / GIF panel)
+let onceNext = false;
+function setOnceNext(on) { onceNext = on; const b = $('onceToggle'); if (b) { b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); } }
+{
+  const b = el('button', 'once-toggle'); b.id = 'onceToggle'; b.type = 'button'; b.setAttribute('aria-pressed', 'false');
+  b.append(el('span', 'once-1', '1'), 'View once'); b.title = 'Send the next photo as view once';
+  b.onclick = () => { setOnceNext(!onceNext); toast(onceNext ? 'The next photo you pick is view once' : 'View once off'); };
+  $('gifUpload').after(b);
+}
+// the bubble: "Photo · tap to view" (once), then "Opened"
+function onceEl(m, mine) {
+  const opened = edits[m.key]?.opened || {}, mineOpened = !!opened[me.uid], seenBy = Object.keys(opened).length;
+  const kind = m.once.kind === 'video' ? 'Video' : 'Photo';
+  const b = el('button', 'once' + (mineOpened || (mine && seenBy) ? ' opened' : '')); b.type = 'button';
+  b.append(el('span', 'once-1', '1'), el('span', 'once-label', mine ? (seenBy ? 'Opened' : kind) : mineOpened ? 'Opened' : kind));
+  if (!mine && !mineOpened) b.append(el('small', null, 'Tap to view once'));
+  b.onclick = e => { e.stopPropagation(); if (mine) return toast(seenBy ? 'They’ve opened it' : 'View once — you can’t open what you sent'); if (mineOpened) return toast('You’ve already opened this'); openOnce(m); };
+  return b;
+}
+async function openOnce(m) {
+  let r; try { r = await api('once/open', { room: current, key: m.key }); } catch (e) { return toast(e.message); }
+  edits[m.key] = { ...(edits[m.key] || {}), ...r.edit }; applyEdit(m.key);
+  onceViewing = true; applySecure();
+  const o = el('div', 'once-viewer'); o.setAttribute('role', 'dialog'); o.setAttribute('aria-label', 'View once');
+  o.oncontextmenu = e => e.preventDefault();
+  const top = el('div', 'once-top'); top.append(el('span', 'once-1', '1'), el('b', null, m.name), el('small', null, isNativeApp() ? 'View once · screenshots blocked' : 'View once'));
+  const x = el('button', 'icon-btn'); x.type = 'button'; x.innerHTML = svgFor('x'); x.setAttribute('aria-label', 'Close'); top.append(x);
+  let media;
+  if (r.vnote) { media = document.createElement('video'); media.src = r.vnote.url; media.playsInline = true; media.autoplay = true; media.className = 'once-video'; media.onended = () => close(); }
+  else { media = document.createElement('img'); media.src = r.gif.url; media.alt = 'View-once photo'; media.draggable = false; }
+  media.oncontextmenu = e => e.preventDefault();
+  o.append(top, media); document.body.append(o);
+  const layer = pushLayer(() => close(true));
+  let closed = false;
+  function close(fromBack) {
+    if (closed) return; closed = true;
+    try { media.pause?.(); } catch {} media.removeAttribute('src'); o.remove();
+    if (!fromBack) dropLayer(layer);
+    onceViewing = false; applySecure();
+    api('once/done', { room: current, key: m.key }).catch(() => {});
+  }
+  x.onclick = () => close();
 }
 
 /* ---------------- Calls: voice / video over LiveKit (1:1 and groups); games join the chat's voice quietly ---------------- */

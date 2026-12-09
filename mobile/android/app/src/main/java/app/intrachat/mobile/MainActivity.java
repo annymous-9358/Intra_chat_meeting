@@ -21,6 +21,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(FunPlugin.class);        // fun mode: friends set the lock / home screen
         registerPlugin(SharePlugin.class);      // share a message to other apps
         registerPlugin(SpeechPlugin.class);     // AI call assistant: the phone's speech recognition and voice
+        registerPlugin(SecurePlugin.class);     // blocks screenshots in chats that ask for it, and in view-once media
         super.onCreate(savedInstanceState);
         takeRoom(getIntent());
 
