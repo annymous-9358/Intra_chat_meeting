@@ -134,4 +134,35 @@ run(async browser => {
   expect((await A.locator('#catchupSheet').innerText()).includes('8 pm at PVR'), 'Catch me up shows a summary and key points');
   await A.click('#catchupSheet button:has-text("Got it")'); await A.waitForTimeout(400);
   expect(!(await A.evaluate(() => $('catchupSheet').open)), 'and slides away when done');
+
+  // Bob picks his assistant's voice (it plays a sample) and sees the greeting option
+  await B.evaluate(() => { window.__said = []; aiSpeech.say = (t, l, v) => { window.__said.push(v); return Promise.resolve(); }; setTab('settings'); });
+  await B.click('#settingsBody .set-row:has-text("AI call assistant")'); await B.waitForSelector('#aiSettingsSheet[open] .seg-btn:has-text("Male · deep")');
+  expect(await B.locator('#aiSettingsSheet .set-row:has-text("AI call assistant")').count() === 0 && await B.locator('#aiSettingsSheet .switch').count() === 1, 'the settings panel opens straight away, already filled in');
+  await B.click('#aiSettingsSheet .seg-btn:has-text("Male · deep")'); await B.waitForTimeout(700);
+  expect((await B.evaluate(() => window.__said)).includes('m-deep') && (await B.evaluate(() => api('ai/settings', { room: 'general' }).then(r => r.settings.voice))) === 'm-deep', 'Bob hears a sample and picks “Male · deep”');
+  expect((await B.locator('#aiSettingsSheet .set-row:has-text("Greeting in your voice")').innerText()).includes('None'), 'he can record a greeting in his own voice');
+  await B.click('#aiSettingsSheet .set-row:has-text("Greeting in your voice")'); await B.waitForSelector('#greetSheet[open] .greet-rec');
+  expect(await B.locator('#greetSheet .greet-status').innerText() === 'Tap to record (up to 12 s)', 'the recorder opens');
+  await B.click('#greetSheet .sheet-head .icon-btn'); await B.waitForTimeout(300); await B.click('#aiSettingsSheet .sheet-head .icon-btn'); await B.waitForTimeout(300);
+
+  // requests from the call: Bob confirms or declines; Kunik sees the answers
+  await B.goto(URL + '/#/g/' + room); await B.waitForSelector('#text'); await B.waitForTimeout(600);
+  const reqMsg = { key: 'zz-req', ts: Date.now(), name: 'Kunik', uid: aUid, room, sys: 'aicall', text: 'Kunik called',
+    aicall: { for: bUid, forName: 'Bob', summary: 'Kunik wants to meet.', secs: 50, said: [{ who: 'caller', text: 'Meet Saturday 5?' }], requests: [{ title: 'Meet at the café', kind: 'meeting', when: 'Saturday 5 pm', due: Date.now() + 3 * 864e5 }, { title: 'Send the notes', kind: 'task', when: 'tomorrow', due: 0 }] } };
+  const rsvps = [];
+  await B.route('**/api/ai/rsvp', async r => { const b = r.request().postDataJSON(); rsvps.push(b); const prev = rsvps.slice(0, -1).reduce((o, x) => ({ ...o, [x.i]: { a: x.answer } }), {}); await r.fulfill({ json: { ok: true, edit: { rsvp: { ...prev, [b.i]: { a: b.answer } } }, remind: b.answer === 'yes' ? Date.now() + 864e5 : 0 } }); });
+  await B.evaluate(m => render(m), reqMsg);
+  const rc = B.locator('.ai-card').last();
+  expect((await rc.textContent()).includes('Kunik asked you') && await rc.locator('.ai-req button:has-text("Confirm")').count() === 2, 'Bob sees what Kunik asked for, with Confirm / Decline');
+  await rc.locator('.ai-req').first().locator('button:has-text("Confirm")').click(); await B.waitForTimeout(500);
+  expect(rsvps[0]?.answer === 'yes' && rsvps[0].i === 0 && (await rc.locator('.ai-req').first().innerText()).includes('Confirmed') && /I’ll remind you/.test(await B.evaluate(() => document.body.innerText)), 'Confirm: the card shows it, and a reminder is set');
+  await rc.locator('.ai-req').nth(1).locator('button:has-text("Decline")').click(); await B.waitForSelector('#modal[open]');
+  await B.fill('#modalInput', 'busy till Monday'); await B.click('#modalOk'); await B.waitForTimeout(500);
+  expect(rsvps[1]?.answer === 'no' && rsvps[1].why === 'busy till Monday' && (await rc.locator('.ai-req').nth(1).innerText()).includes('Declined'), 'Decline asks for an optional reason');
+  await B.waitForTimeout(500); await rc.screenshot({ path: OUT + '/ai-requests.png' });
+  await A.evaluate(m => render(m), reqMsg);
+  expect((await A.locator('.ai-card').last().textContent()).includes('You asked Bob') && await A.locator('.ai-card').last().locator('.ai-req-ans.wait').count() === 2, 'Kunik sees his requests waiting for Bob');
+  await A.evaluate(() => { edits['zz-req'] = { rsvp: { 0: { a: 'yes' } } }; applyEdit('zz-req'); });
+  expect(await A.locator('.ai-card').last().locator('.ai-req-ans.yes').count() === 1, 'and Bob’s answer shows up on his card');
 });

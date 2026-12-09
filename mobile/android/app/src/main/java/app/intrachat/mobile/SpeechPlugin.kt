@@ -92,10 +92,28 @@ class SpeechPlugin : Plugin() {
         withTts { t ->
             if (t == null) { call.resolve(); return@withTts }
             lang?.let { val loc = Locale.forLanguageTag(it); if (t.isLanguageAvailable(loc) >= TextToSpeech.LANG_AVAILABLE) t.language = loc else t.language = Locale(loc.language) }
+            pickVoice(t, call.getString("gender"))
+            t.setPitch((call.getFloat("pitch") ?: 1f).coerceIn(.5f, 2f))
+            t.setSpeechRate((call.getFloat("rate") ?: 1f).coerceIn(.5f, 2f))
             val id = UUID.randomUUID().toString()
             sayCalls[id] = call
             if (t.speak(text, TextToSpeech.QUEUE_FLUSH, null, id) != TextToSpeech.SUCCESS) sayCalls.remove(id)?.resolve()
         }
+    }
+
+    /** The assistant's voice: a voice for this language whose name suggests the chosen gender (Google's voice names hint it), offline first. */
+    private fun pickVoice(t: TextToSpeech, gender: String?) {
+        if (gender != "f" && gender != "m") return
+        try {
+            val lang = t.voice?.locale?.language ?: t.language?.language ?: return
+            val all = t.voices?.filter { it.locale.language == lang && !it.features.contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED) } ?: return
+            val male = Regex("(?<!fe)male|-(hid|tpd|iom|tpc|gbd|rjs|gbg)-", RegexOption.IGNORE_CASE)
+            val female = Regex("female|#female|-(hia|hic|hif|tpf|sfg|iob|iog|gba|gbc)-", RegexOption.IGNORE_CASE)
+            val want = if (gender == "m") male else female
+            val best = all.filter { want.containsMatchIn(it.name) }
+                .sortedBy { if (it.isNetworkConnectionRequired) 1 else 0 }.firstOrNull()
+            if (best != null) t.voice = best
+        } catch (_: Exception) {}
     }
 
     private fun withTts(fn: (TextToSpeech?) -> Unit) = main.post {

@@ -147,9 +147,9 @@ async function api(route, body = {}, signal) {
   }
   return data;
 }
-async function upload(file, kind) {
+async function upload(file, kind, room = current) {
   const r = await fetch('/api/upload', { method: 'POST', body: file, headers: {
-    'Content-Type': file.type || 'application/octet-stream', 'X-Chat-Device': me.device, 'X-Chat-Room': current, ...(kind ? { 'X-Upload-Kind': kind } : {}),
+    'Content-Type': file.type || 'application/octet-stream', 'X-Chat-Device': me.device, 'X-Chat-Room': room || 'general', ...(kind ? { 'X-Upload-Kind': kind } : {}),
     Authorization: 'Bearer ' + me.token } });
   const d = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(d.error || 'Upload failed');
@@ -1703,6 +1703,7 @@ $('newGroupForm').onsubmit = async e => {
 function applyEdit(key) {
   const e = edits[key]; if (!e) return;
   const el = [...$('messages').children].find(x => x.dataset.key === key); if (!el) return;
+  if (el.classList.contains('ai-card')) { if (e.rsvp) paintRequests(el); return; }
   if (e.deleted && !el.classList.contains('deleted')) {
     el.classList.add('deleted'); el.classList.remove('media-only');
     el.querySelectorAll('.gif, .voice, .body, .quote').forEach(n => n.remove());
@@ -5004,7 +5005,7 @@ const inCall = () => !!callS.lk;
     const as = group?.dm ? await aiAssistantFor(current) : null;
     const v = await popup({ icon: 'phone', title: group?.dm ? `Call ${roomTitle(current)}` : 'Call this group', ok: '', cancel: 'Cancel', choices: [{ label: 'Voice call', value: 'voice', icon: 'phone' }, { label: 'Video call', value: 'video', icon: 'video' },
       ...(as?.on ? [{ label: `Talk to ${as.name}’s AI assistant`, value: 'ai', icon: 'bot' }] : [])] });
-    if (v === 'ai') aiCallOpen(current, as.name); else if (v) callStart(v === 'video');
+    if (v === 'ai') aiCallOpen(current, as.name, as); else if (v) callStart(v === 'video');
   };
   $('walkieBtn').before(b);
 }
@@ -5143,7 +5144,7 @@ function callBannerUpdate(info) {
 }
 
 /* ---------------- AI: call assistant (answers 1:1 calls you miss) and translation ---------------- */
-let aiMine = { on: false, note: '', lang: 'en', after: 15, available: false, langs: null };
+let aiMine = { on: false, note: '', lang: 'en', after: 15, voice: 'f-warm', greeting: null, available: false, langs: null };
 async function loadAiSettings() { try { const r = await api('ai/settings', { room: 'general' }); aiMine = { ...r.settings, available: r.available, langs: r.langs }; } catch {} }
 const AI_LANGS = { en: 'English', hi: 'Hindi', mr: 'Marathi', gu: 'Gujarati', bn: 'Bengali', ta: 'Tamil', te: 'Telugu', kn: 'Kannada', ml: 'Malayalam', pa: 'Punjabi', ur: 'Urdu',
   es: 'Spanish', fr: 'French', de: 'German', it: 'Italian', pt: 'Portuguese', ru: 'Russian', ar: 'Arabic', tr: 'Turkish', ja: 'Japanese', ko: 'Korean', zh: 'Chinese', id: 'Indonesian', nl: 'Dutch' };
@@ -5161,10 +5162,8 @@ async function pickAiTo() { const v = await aiPickLang('Translate messages into'
 // AI call assistant settings: one panel — a switch for on/off, then the options (dimmed while it's off). Changes save at once.
 async function openAiSettings() {
   const { d, inner } = sheet('aiSettingsSheet', 'AI call assistant'); d.classList.add('ai-set');
-  if (!d.open) d.showModal();
-  await loadAiSettings();
   const save = async (patch, rollback) => {
-    const set = { on: aiMine.on, note: aiMine.note, lang: aiMine.lang, after: aiMine.after || 15, ...patch };
+    const set = { on: aiMine.on, note: aiMine.note, lang: aiMine.lang, after: aiMine.after || 15, voice: aiMine.voice || 'f-warm', ...patch };
     Object.assign(aiMine, patch); paint();
     try { const r = await api('ai/settings', { room: 'general', set }); aiMine = { ...r.settings, available: r.available, langs: r.langs }; paint(); renderSettings(); }
     catch (e) { Object.assign(aiMine, rollback); paint(); toast(e.message); }
@@ -5189,8 +5188,19 @@ async function openAiSettings() {
     if (n !== null) save({ note: n }, { note: aiMine.note });
   });
   const langRow = row('translate', 'Summary language', async () => { const l = await aiPickLang('Summaries in', aiMine.lang); if (l) save({ lang: l }, { lang: aiMine.lang }); });
-  opts.append(afterBox, noteRow, langRow);
-  const foot = el('small', 'muted ai-set-foot', aiMine.available ? 'Free AI · it always tells callers it’s an AI, never pretends to be you.' : 'AI isn’t available on this server right now.');
+  // its voice (the caller's phone speaks it): tap to hear it
+  const voiceBox = el('div', 'ai-set-block'); voiceBox.append(el('b', null, 'Assistant voice'));
+  const vchips = el('div', 'seg'); vchips.setAttribute('role', 'radiogroup'); vchips.setAttribute('aria-label', 'Assistant voice');
+  for (const [id, v] of Object.entries(AI_VOICES)) {
+    const c = el('button', 'seg-btn', v.name); c.type = 'button'; c.dataset.v = id; c.setAttribute('role', 'radio');
+    c.onclick = () => { aiSpeech.say(AI_SAMPLE[aiMine.lang] || AI_SAMPLE[aiSpeak()] || AI_SAMPLE.en, AI_SAMPLE[aiMine.lang] ? aiMine.lang : AI_SAMPLE[aiSpeak()] ? aiSpeak() : 'en', id); if (id !== aiMine.voice) save({ voice: id }, { voice: aiMine.voice }); };
+    vchips.append(c);
+  }
+  voiceBox.append(vchips, el('small', 'muted', 'Tap one to hear it. It uses the caller’s phone voices, so it sounds a little different on each phone.'));
+  // a greeting in your own voice, played before the assistant speaks
+  const greetRow = row('mic', 'Greeting in your voice', () => recordGreeting(g => save({ greeting: g }, { greeting: aiMine.greeting })));
+  opts.append(afterBox, voiceBox, greetRow, noteRow, langRow);
+  const foot = el('small', 'muted ai-set-foot');
   inner.append(hero, sw, opts, foot);
   function paint() {
     const on = !!aiMine.on;
@@ -5200,8 +5210,50 @@ async function openAiSettings() {
     chips.querySelectorAll('.seg-btn').forEach(c => { const sel = +c.dataset.n === (aiMine.after || 15); c.classList.toggle('on', sel); c.setAttribute('aria-checked', String(sel)); });
     noteRow.querySelector('small').textContent = aiMine.note || 'None — tap to add';
     langRow.querySelector('small').textContent = aiLangName(aiMine.lang);
+    vchips.querySelectorAll('.seg-btn').forEach(c => { const sel = c.dataset.v === (aiMine.voice || 'f-warm'); c.classList.toggle('on', sel); c.setAttribute('aria-checked', String(sel)); });
+    greetRow.querySelector('small').textContent = aiMine.greeting ? `${aiMine.greeting.secs} s · callers hear it first` : 'None — callers hear the assistant straight away';
+    foot.textContent = aiMine.available ? 'Free AI · it always tells callers it’s an AI, never pretends to be you.' : 'AI isn’t available on this server right now.';
   }
   paint();
+  if (!d.open) d.showModal();                                   // drawn at once from what the app already knows…
+  loadAiSettings().then(() => { if (d.open) paint(); });        // …and refreshed quietly
+}
+// Record (or replace / remove) your greeting: up to 12 seconds in your own voice. done(greeting | null)
+function recordGreeting(done) {
+  const { d, inner } = sheet('greetSheet', 'Greeting in your voice'); d.classList.add('greet-sheet');
+  const tip = el('p', 'muted', 'Callers hear this first, then your assistant takes over. E.g. “Hey, it’s me — I can’t pick up right now. My assistant will take your message.”');
+  const big = el('button', 'greet-rec'); big.type = 'button'; big.setAttribute('aria-label', 'Record'); big.innerHTML = svgFor('mic');
+  const status = el('div', 'greet-status', aiMine.greeting ? `Your greeting · ${aiMine.greeting.secs} s` : 'Tap to record (up to 12 s)');
+  const acts = el('div', 'btn-row');
+  const play = el('button', 'btn', 'Play'); play.type = 'button';
+  const saveB = el('button', 'btn primary', 'Use this'); saveB.type = 'button';
+  const del = el('button', 'btn ghost danger', 'Remove greeting'); del.type = 'button';
+  inner.append(tip, big, status, acts); d.showModal();
+  let rec = null, blob = null, secs = 0, url = aiMine.greeting?.url || null, timer = 0, t0 = 0, audio = null;
+  const paintActs = () => { acts.innerHTML = ''; if (url || blob) acts.append(play); if (blob) acts.append(saveB); else if (aiMine.greeting) acts.append(del); };
+  paintActs();
+  const stop = () => { if (rec?.state === 'recording') rec.stop(); };
+  big.onclick = async () => {
+    if (rec?.state === 'recording') return stop();
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
+      const mime = pickMime(), chunks = [];
+      rec = new MediaRecorder(stream, mime ? { mimeType: mime, audioBitsPerSecond: 48000 } : undefined);
+      rec.ondataavailable = e => e.data.size && chunks.push(e.data);
+      rec.onstop = () => { stream.getTracks().forEach(t => t.stop()); clearInterval(timer); big.classList.remove('on'); secs = Math.max(1, Math.round((Date.now() - t0) / 1000));
+        blob = new Blob(chunks, { type: rec.mimeType || 'audio/webm' }); url = URL.createObjectURL(blob); status.textContent = `New greeting · ${secs} s — play it, then “Use this”`; paintActs(); };
+      rec.start(250); t0 = Date.now(); big.classList.add('on'); status.textContent = 'Recording… tap to stop'; acts.innerHTML = '';
+      timer = setInterval(() => { const s = Math.floor((Date.now() - t0) / 1000); status.textContent = `Recording… ${s} s · tap to stop`; if (s >= 12) stop(); }, 250);
+    } catch { toast('Allow the microphone for Intra Chat to record'); }
+  };
+  play.onclick = () => { audio?.pause(); audio = new Audio(url); audio.play().catch(() => toast('Couldn’t play it')); };
+  saveB.onclick = async () => {
+    saveB.disabled = true; saveB.textContent = 'Saving…';
+    try { const u = await upload(new File([blob], 'greeting.webm', { type: blob.type }), 'audio', 'general'); done({ url: u, secs }); sheetClose(d); toast('Greeting saved'); }
+    catch (e) { toast(e.message); saveB.disabled = false; saveB.textContent = 'Use this'; }
+  };
+  del.onclick = () => { done(null); sheetClose(d); toast('Greeting removed'); };
+  d.addEventListener('close', () => { stop(); audio?.pause(); }, { once: true });
 }
 // does the other person in this 1:1 chat have an assistant? (cached a minute)
 const aiAsCache = new Map();
@@ -5213,7 +5265,7 @@ async function aiAssistantFor(room) {
 async function aiOfferAfterFail(room) {
   const as = await aiAssistantFor(room); if (!as?.on) return false;
   const v = await popup({ icon: 'bot', title: `Couldn’t reach ${as.name}`, text: `${as.name}’s AI assistant can take a message for them.`, ok: 'Talk to the assistant', cancel: 'Not now' });
-  if (v) aiCallOpen(room, as.name);
+  if (v) aiCallOpen(room, as.name, as);
   return true;
 }
 // a 1:1 call nobody picks up in 25 s: the assistant answers
@@ -5222,9 +5274,17 @@ async function aiNoAnswerWatch(lkRoom, room) {
   setTimeout(async () => {
     if (callS.lk !== lkRoom || lkRoom.remoteParticipants.size) return;
     await callEnd(true);
-    aiCallOpen(room, as.name);
+    aiCallOpen(room, as.name, as);
   }, Math.max(3, (as.after || 15) - 2) * 1000);          // it rang (call/start) a moment before connecting
 }
+
+// The assistant's voices: the caller's phone speaks with its own voices, shaped by these (female / male and tone)
+const AI_VOICES = { 'f-warm': { name: 'Female · warm', g: 'f', pitch: 1.05, rate: .95 }, 'f-bright': { name: 'Female · bright', g: 'f', pitch: 1.22, rate: 1.05 },
+  'm-warm': { name: 'Male · warm', g: 'm', pitch: .88, rate: .95 }, 'm-deep': { name: 'Male · deep', g: 'm', pitch: .72, rate: .9 } };
+const aiVoice = id => AI_VOICES[id] || AI_VOICES['f-warm'];
+const VOICE_F = /female|woman|swara|heera|kalpana|neerja|lekha|veena|zira|samantha|aria|jenny|sonia|natasha|karen|moira|tessa|fiona|victoria|google.*female|-x-.*(hia|hic|hie|hif|tpf|sfg|iob|iog)/i;
+const VOICE_M = /\bmale\b|\bman\b|madhur|hemant|ravi|prabhat|david|mark|guy|daniel|rishi|alex|fred|thomas|google.*\bmale|-x-.*(hid|hie-m|tpd|iom|tpc)/i;
+const AI_SAMPLE = { hi: 'नमस्ते! मैं आपकी AI असिस्टेंट हूँ। मैं आपकी क्या मदद कर सकती हूँ?', en: 'Hi! I’m your AI assistant. How can I help you?' };
 
 // Speech: the phone's own recogniser and voice (Android app: native plugin; browsers: Web Speech)
 const aiSpeech = {
@@ -5247,13 +5307,17 @@ const aiSpeech = {
       try { r.start(); } catch { done = true; resolve(''); }
     });
   },
-  say(text, lang) {
+  say(text, lang, voiceId) {
     if (!text) return Promise.resolve();
-    if (this.native()) return window.Capacitor.nativePromise('Speech', 'say', { text, lang: aiBcp(lang) }).catch(() => {});
+    const vc = aiVoice(voiceId);
+    if (this.native()) return window.Capacitor.nativePromise('Speech', 'say', { text, lang: aiBcp(lang), pitch: vc.pitch, rate: vc.rate, gender: vc.g }).catch(() => {});
     if (!window.speechSynthesis) return Promise.resolve();
     return new Promise(resolve => {
       const u = new SpeechSynthesisUtterance(text), code = aiBcp(lang);
-      u.lang = code; u.voice = speechSynthesis.getVoices().find(v => v.lang.replace('_', '-') === code) || speechSynthesis.getVoices().find(v => v.lang.startsWith(code.slice(0, 2))) || null;
+      const all = speechSynthesis.getVoices(), exact = all.filter(v => v.lang.replace('_', '-') === code), near = exact.length ? exact : all.filter(v => v.lang.startsWith(code.slice(0, 2)));
+      const want = vc.g === 'f' ? VOICE_F : VOICE_M, avoid = vc.g === 'f' ? VOICE_M : VOICE_F;
+      u.lang = code; u.voice = near.find(v => want.test(v.name)) || near.find(v => !avoid.test(v.name)) || near[0] || null;
+      u.pitch = vc.pitch; u.rate = vc.rate;
       const t = setTimeout(resolve, 2000 + text.length * 120);      // some browsers never fire onend
       u.onend = u.onerror = () => { clearTimeout(t); resolve(); };
       speechSynthesis.cancel(); speechSynthesis.speak(u);
@@ -5268,9 +5332,9 @@ const aiSpeech = {
 
 // The assistant call screen (runs on the caller's phone)
 const aiC = { o: null, room: null, name: '', said: [], at: 0, ended: true, typed: null, timer: 0, layer: null };
-function aiCallOpen(room, name) {
+function aiCallOpen(room, name, as = null) {
   if (!aiC.ended || inCall()) return;
-  Object.assign(aiC, { room, name, said: [], at: Date.now(), ended: false, typed: null, pending: '' });
+  Object.assign(aiC, { room, name, said: [], at: Date.now(), ended: false, typed: null, pending: '', voice: as?.voice || null, greeting: as?.greeting || null, as });
   const o = el('div', 'call-screen ai-call'); o.setAttribute('role', 'dialog'); o.setAttribute('aria-label', `${name}’s AI assistant`);
   const top = el('div', 'call-top'); top.append(el('b', 'call-title', roomTitle(room)), el('span', 'call-time', '0:00'));
   const hero = el('div', 'ai-hero'); const orb = el('div', 'ai-orb'); orb.append(icoEl('bot'));
@@ -5297,12 +5361,19 @@ function aiLine(who, text) {
 }
 async function aiCallLoop() {
   let quiet = 0;
+  if (!aiC.as) { const as = await aiAssistantFor(aiC.room); Object.assign(aiC, { voice: as?.voice || null, greeting: as?.greeting || null }); }
+  if (aiC.greeting?.url && !aiC.ended) {                     // their greeting, in their own voice, first
+    aiState(`${aiC.name}’s greeting`, 'speak');
+    const p = el('p', 'ai-line greet'); p.append(el('b', null, `${aiC.name} (recorded)`), el('span', null, '🎙 Voice greeting')); aiC.o?.querySelector('.ai-log')?.append(p);
+    await new Promise(res => { const a = new Audio(aiC.greeting.url); aiC.audio = a; a.onended = a.onerror = res; a.play().catch(res); setTimeout(res, 16_000); });
+    aiC.audio = null;
+  }
   while (!aiC.ended) {
     aiState('Thinking…', 'think');
     let r; try { r = await api('ai/turn', { room: aiC.room, lang: aiSpeak(), said: aiC.said }); }
     catch (e) { if (aiC.ended) return; toast(e.message); return aiCallFinish(); }
     if (aiC.ended) return;
-    if (r.reply) { aiC.said.push({ who: 'ai', text: r.reply }); aiLine('ai', r.reply); aiState('Speaking…', 'speak'); await aiSpeech.say(r.reply, aiSpeak()); }
+    if (r.reply) { aiC.said.push({ who: 'ai', text: r.reply }); aiLine('ai', r.reply); aiState('Speaking…', 'speak'); await aiSpeech.say(r.reply, aiSpeak(), aiC.voice); }
     if (r.end || aiC.ended) return aiCallFinish();
     // the caller's turn: speech (or typing)
     aiState(aiSpeech.canListen() ? 'Listening… speak now' : 'Type your message', 'listen');
@@ -5326,13 +5397,13 @@ async function aiCallLoop() {
 }
 async function aiCallFinish(takeover = null) {
   if (aiC.ended) return; aiC.ended = true;
-  aiSpeech.stop(); aiC.typed?.('');
+  aiSpeech.stop(); aiC.typed?.(''); try { aiC.audio?.pause(); } catch {}
   clearInterval(aiC.timer);
   const { room, name, said, at } = aiC;
   aiC.o?.remove(); aiC.o = null;
   if (aiC.layer) { const l = aiC.layer; aiC.layer = null; dropLayer(l); }
   if (takeover) { toast(`${name} picked up — joining the call`); callJoin(takeover); }
-  try { const r = await api('ai/finish', { room, lang: aiSpeak(), said, secs: Math.round((Date.now() - at) / 1000) }); if (r.posted && !takeover) toast(`Message left for ${name}`); } catch (e) { if (!takeover) toast(e.message); }
+  try { const r = await api('ai/finish', { room, lang: aiSpeak(), said, secs: Math.round((Date.now() - at) / 1000), tz: -new Date().getTimezoneOffset() }); if (r.posted && !takeover) toast(`Message left for ${name}`); } catch (e) { if (!takeover) toast(e.message); }
   if (room === current) repoll?.();
 }
 
@@ -5344,6 +5415,7 @@ function aiCallCard(m) {
   head.append(el('small', null, `${m.name} · ${a.secs ? Math.max(1, Math.round(a.secs / 60)) + ' min · ' : ''}${timeLabel(m.ts)}`));
   c.append(head);
   if (a.summary) c.append(el('p', 'ai-sum', a.summary));
+  if (a.requests?.length) { const rq = el('div', 'ai-reqs'); c.append(rq); c._reqs = rq; paintRequests(c); }
   const tr = el('div', 'ai-tr hidden');
   (a.said || []).forEach((s, i) => {
     for (const n of (a.notes || []).filter(n => n.pos === i)) { const p = el('p', 'ai-line note'); p.append(el('b', null, `Note from ${a.forName}`), el('span', null, n.text)); tr.append(p); }
@@ -5431,6 +5503,32 @@ async function catchUp(since) {
   if (r.points.length) { const ul = el('ul', 'cu-points'); for (const p of r.points) ul.append(el('li', null, p)); inner.append(ul); }
   inner.append(el('small', 'muted', 'Made by AI from the messages — it can get things wrong.'));
   const ok = el('button', 'btn primary block', 'Got it'); ok.type = 'button'; ok.onclick = () => sheetClose(d); inner.append(ok);
+}
+
+// Requests from the call: the person it was for confirms or declines each; both phones show the answer
+const REQ_ICON = { meeting: 'calendar', call: 'phone', task: 'check', other: 'flag' };
+function paintRequests(card) {
+  const m = card._msg, a = m.aicall, box = card._reqs; if (!box) return;
+  const answers = edits[m.key]?.rsvp || {}, mine = a.for === me.uid;
+  box.innerHTML = ''; box.append(el('b', 'ai-reqs-title', mine ? `${m.name} asked you` : `You asked ${a.forName}`));
+  a.requests.forEach((r, i) => {
+    const row = el('div', 'ai-req'), ans = answers[i]?.a;
+    const txt = el('div', 'ai-req-txt'); txt.append(el('span', null, r.title)); if (r.when) txt.append(el('small', null, r.when));
+    row.append(icoEl(REQ_ICON[r.kind] || 'flag'), txt);
+    if (ans) row.append(el('span', 'ai-req-ans ' + ans, ans === 'yes' ? 'Confirmed' : 'Declined'));
+    else if (mine) {
+      const yes = el('button', 'btn primary small', 'Confirm'), no = el('button', 'btn ghost small', 'Decline'); yes.type = no.type = 'button';
+      const answer = async (answer, why) => {
+        yes.disabled = no.disabled = true;
+        try { const res = await api('ai/rsvp', { room: m.room || current, key: m.key, i, answer, why: why || undefined }); edits[m.key] = res.edit; paintRequests(card); toast(answer === 'yes' ? (res.remind ? `Confirmed — I’ll remind you ${whenText(res.remind)}` : `Confirmed — ${m.name} will see it`) : `${m.name} will see you can’t`); repoll?.(); }
+        catch (e) { toast(e.message); yes.disabled = no.disabled = false; }
+      };
+      yes.onclick = () => answer('yes');
+      no.onclick = async () => { const why = await popup({ icon: 'x', title: `Can’t do “${r.title}”?`, text: `${m.name} will see this in the chat. Add a reason if you like.`, ok: 'Send', input: { placeholder: 'Reason (optional)', maxLength: 200 } }); if (why !== null) answer('no', why); };
+      const b = el('div', 'ai-req-btns'); b.append(no, yes); row.append(b);
+    } else row.append(el('span', 'ai-req-ans wait', 'Waiting'));
+    box.append(row);
+  });
 }
 
 // Translate any message (shown under it; tap again to hide)

@@ -131,3 +131,36 @@ ok(s === 200 && d.points.length === 2 && d.count >= 3, 'Catch me up summarises t
 const cu = runs.at(-1).input.messages;
 ok(cu[0].content.includes('in Hindi') && cu[1].content.includes('Bring Riya') && !cu[1].content.includes('assistant answered'), 'in your language, from the chat’s messages (not the assistant’s call cards)');
 [s] = await call('ai/catchup', { room: dm2.room }, C); ok(s === 403, 'only people in the chat can summarise it');
+
+// voice, greeting in your own voice, and requests to confirm
+[, d] = await call('ai/settings', { set: { on: true, lang: 'en', after: 10, voice: 'm-deep', greeting: { url: '/api/file/' + 'a'.repeat(24), secs: 6 } } }, S);
+ok(d.settings.voice === 'm-deep' && d.settings.greeting.secs === 6, 'Sejal picks a deep male voice and records a greeting');
+[, d] = await call('ai/settings', { set: { on: true, lang: 'en', voice: 'robot', greeting: { url: 'https://evil.example/x.mp3' } } }, S);
+ok(d.settings.voice === 'f-warm' && d.settings.greeting === null, 'only offered voices, and only greetings uploaded here');
+await call('ai/settings', { set: { on: true, lang: 'en', after: 10, voice: 'm-deep', greeting: { url: '/api/file/' + 'b'.repeat(24), secs: 5 } } }, S);
+[, d] = await call('ai/settings', { set: { on: true, lang: 'en', after: 10, voice: 'm-deep' } }, S); ok(d.settings.greeting?.url.endsWith('b'.repeat(24)), 'changing other settings keeps the greeting');
+[, d] = await call('ai/assistant', { room: dm2.room }, D); ok(d.voice === 'm-deep' && d.greeting.url.endsWith('b'.repeat(24)), 'the caller’s phone gets the voice and the greeting to play');
+wReply = () => '{"reply": "Hi, I’m Sejal’s AI assistant. How can I help?", "end": false}';
+await call('ai/turn', { room: dm2.room, said: [] }, D);
+let sys = runs.at(-1).input.messages[0].content;
+ok(/male voice/.test(sys) && /masculine forms/.test(sys) && /recorded in their own voice/.test(sys) && /confirm in the chat\. Never confirm it yourself/.test(sys), 'it speaks as the voice chosen, doesn’t repeat the greeting, and never confirms plans itself');
+const said4 = [{ who: 'ai', text: 'Hi' }, { who: 'caller', text: 'Can we meet Saturday 5 pm at the café? And send me the notes by tomorrow.' }];
+const sat = new Date(Date.now() + 3 * 864e5); const iso = sat.toISOString().slice(0, 10) + 'T17:00';
+wReply = () => JSON.stringify({ summary: 'Dev wants to meet Saturday.', urgent: false, requests: [{ title: 'Meet at the café', kind: 'meeting', when: 'Saturday 5 pm', due: iso }, { title: 'Send the notes', kind: 'task', when: 'tomorrow', due: '' }, { title: 'Old thing', kind: 'party', when: '', due: '2001-01-01T10:00' }] });
+await call('ai/finish', { room: dm2.room, said: said4, tz: 330 }, D);
+ok(/caller's local time/.test(runs.at(-1).input.messages[0].content) && /Now it is \w+day /.test(runs.at(-1).input.messages[0].content), 'the summary is told the caller’s date and time, to work out “Saturday”');
+[, d] = await call('poll', { room: dm2.room }, S);
+const card = d.messages.filter(x => x.sys === 'aicall').at(-1);
+const reqs = card.aicall.requests;
+ok(reqs.length === 3 && reqs[0].due === Date.parse(iso + ':00Z') - 330 * 60_000 && reqs[1].due === 0 && reqs[2].kind === 'other' && reqs[2].due === 0, 'requests come with their time (in the caller’s time zone); past or unclear times are left out');
+[s] = await call('ai/rsvp', { room: dm2.room, key: card.key, i: 0, answer: 'yes' }, D); ok(s === 404, 'only Sejal can answer requests made to her');
+sent.length = 0;
+[s, d] = await call('ai/rsvp', { room: dm2.room, key: card.key, i: 0, answer: 'yes' }, S);
+ok(s === 200 && d.edit.rsvp[0].a === 'yes' && d.remind === reqs[0].due - 30 * 60_000, 'Sejal confirms; she gets a reminder 30 minutes before');
+ok([...m.keys()].some(k => k.startsWith('rm/') && m.get(k).uid === S.uid && m.get(k).at === d.remind), 'the reminder is scheduled');
+[, d] = await call('poll', { room: dm2.room }, D);
+ok(d.messages.some(x => x.text === '✅ Confirmed: Meet at the café (Saturday 5 pm)' && x.uid === S.uid) && d.edits[card.key]?.rsvp?.[0]?.a === 'yes', 'Dev sees “✅ Confirmed: Meet at the café (Saturday 5 pm)” and the card shows it');
+[s] = await call('ai/rsvp', { room: dm2.room, key: card.key, i: 0, answer: 'no' }, S); ok(s === 409, 'an answer can’t be changed silently');
+[s, d] = await call('ai/rsvp', { room: dm2.room, key: card.key, i: 1, answer: 'no', why: 'busy till Monday' }, S);
+[, d] = await call('poll', { room: dm2.room }, D);
+ok(d.messages.some(x => x.text === '❌ Can’t do: Send the notes (tomorrow) — busy till Monday'), 'declining tells the caller, with a reason');
