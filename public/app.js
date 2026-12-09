@@ -502,7 +502,7 @@ async function signOut(force = false) {
   await disableNotifications(true);
   if (nativeApp()) { await api('push/native/remove').catch(() => {}); stepSyncCall('stop').catch(() => {}); window.Capacitor.nativePromise('Walkie', 'clear').catch(() => {}); store.del('ic-wk-closed'); }
   try { await api('auth/logout'); } catch {}
-  me.token = ''; store.del('ic-token'); store.del('ic-user');
+  me.token = ''; store.del('ic-token'); store.del('ic-user'); roomCache.clear(); store.del('ic-rc');
   history.replaceState(history.state, '', location.pathname);
   setTab('chats'); showLogin();
 }
@@ -607,6 +607,7 @@ async function openRoom(room, force) {
   $('messages').classList.toggle('dm', !!info.dm); applyWallpaper(room); closeEmoji();
   paintAvatar($('chatAvatar'), info.title || room, { ...info, photo: info.dm ? info.peer?.photo : info.photo });
   setPins([]); closeMention(); setGame(null); gameDraft = {}; callBannerUpdate(null);
+  showCachedRoom(room);                                  // last time's messages and chat info, at once; the first poll adds what's new
   renderRooms(); updateComposerLock(); renderAdminBanner();
   if (info.geo) startLocation();
   tellSW(); swPost({ type: 'read', room });
@@ -643,6 +644,36 @@ async function askPassword(room, again) {
   return ok !== null;
 }
 
+/* ---------------- Opening a chat instantly: a copy of each chat's recent messages and info on this device ---------------- */
+// Shown at once when the chat opens (so it never starts empty, and its menu is right); the first poll then adds only
+// what's new. Hidden chats are never written to storage; signing out clears it.
+const RC_MSGS = 50, RC_ROOMS = 15;
+const roomCache = new Map(Object.entries(store.json('ic-rc', {})));
+let rcTimer = 0;
+function showCachedRoom(room) {
+  const c = roomCache.get(room); if (!c) return;
+  if (c.group) setGroup(c.group);
+  if (c.pins) setPins(c.pins);
+  for (const [k, e] of Object.entries(c.edits || {})) edits[k] = e;
+  for (const m of c.msgs || []) addMessage(m);
+  for (const k of Object.keys(c.edits || {})) applyEdit(k);
+  scrollDown(false);
+}
+function saveRoomCache() {
+  const room = current; if (!room) return;
+  const msgs = [...$('messages').children].map(x => x._msg).filter(m => m?.key && !m.localUrl).slice(-RC_MSGS);
+  const keys = new Set(msgs.map(m => m.key)), ed = {};
+  for (const k of keys) if (edits[k]) ed[k] = edits[k];
+  roomCache.delete(room); roomCache.set(room, { msgs, edits: ed, group, pins, at: Date.now() });
+  while (roomCache.size > RC_ROOMS) roomCache.delete(roomCache.keys().next().value);
+  clearTimeout(rcTimer);
+  rcTimer = setTimeout(() => {                         // to storage (not hidden chats), a little later
+    const out = {};
+    for (const [r, c] of roomCache) if (!roomInfo(r)?.hidden) out[r] = c;
+    try { localStorage.setItem('ic-rc', JSON.stringify(out)); } catch { try { localStorage.removeItem('ic-rc'); } catch {} }
+  }, 1500);
+}
+
 /* ---------------- Long-poll loop ---------------- */
 async function poll(mySession) {
   if (polling || mySession !== session) return;
@@ -666,7 +697,7 @@ async function poll(mySession) {
     if (ack.delivered) acked.delivered = ack.delivered;
     if (ack.read) { acked.read = ack.read; markRead(current, ack.read); }
     failures = 0; $('netBanner').classList.add('hidden');
-    const first = !since, wasNear = nearBottom();
+    const first = primed !== mySession, wasNear = nearBottom();     // (a chat shown from the device's copy already has a `since`)
     version = d.version || ''; primed = mySession;
     const fresh = d.messages.filter(m => !seen.has(m.key));
     for (const m of fresh) { addMessage(m); if (!first) notify(m); }
@@ -698,6 +729,7 @@ async function poll(mySession) {
     receipts = d.receipts || [];
     setGroup(d.group);
     renderPresence(d.users || []);
+    saveRoomCache();
     updateTicks();
   } catch (err) {
     if (mySession !== session || err.name === 'AbortError') return;
@@ -2462,16 +2494,17 @@ $('listMenuBtn').onclick = e => simpleMenu(e.currentTarget, [
 ]);
 function openChatMenu(anchor) {
   if (!current) return;
-  const items = [{ icon: 'ℹ️', label: group?.dm ? 'Contact info' : 'Group info', onClick: openInfo }];
-  if (!group?.dm) items.push({ icon: '🔗', label: 'Invite people', onClick: shareInvite });
+  const g = group || { ...roomInfo(current), isAdmin: false };       // before the first poll: what the chat list knows
+  const items = [{ icon: 'ℹ️', label: g?.dm ? 'Contact info' : 'Group info', onClick: openInfo }];
+  if (!g?.dm) items.push({ icon: '🔗', label: 'Invite people', onClick: shareInvite });
   items.push({ icon: '🔍', label: 'Search messages', onClick: openSearch });
   if (aiMine.available) items.push({ icon: 'sparkles', label: 'Catch me up (AI summary)', onClick: () => catchUp(0) });
   items.push({ icon: '⏰', label: 'Scheduled messages', onClick: showScheduled });
   items.push({ icon: 'sparkles', label: game && game.phase !== 'over' ? `Game: ${game.name}` : 'Games', onClick: () => game && game.phase !== 'over' ? openGame() : openGamePicker() });
-  items.push({ icon: 'footprints', label: group?.dm ? 'Step duel' : 'Step challenge', onClick: openSteps });
+  items.push({ icon: 'footprints', label: g?.dm ? 'Step duel' : 'Step challenge', onClick: openSteps });
   items.push({ icon: 'pencil', label: 'Fun mode', onClick: openFun });
   items.push({ icon: privacyOn() ? 'eyeOff' : 'eye', label: privacyOn() ? 'Privacy mode: on' : 'Privacy mode (blur messages)', onClick: togglePrivacy });
-  if (group && current !== 'general' && (group.dm || group.isAdmin)) items.push({ icon: 'lock', label: group.secure ? 'Allow screenshots' : 'Block screenshots', onClick: toggleSecure });
+  if (current !== 'general' && (g?.dm || g?.isAdmin)) items.push({ icon: 'lock', label: g.secure ? 'Allow screenshots' : 'Block screenshots', onClick: toggleSecure });
   items.push({ icon: '🎨', label: 'Wallpaper', onClick: () => openWallpaper(current) });
   items.push({ icon: isMuted(current) ? '🔔' : '🔕', label: isMuted(current) ? 'Unmute notifications' : 'Mute notifications', onClick: () => pushActive || isMuted(current) ? muteGroup() : enableNotifications() });
   items.push({ icon: '📻', label: walkie.on ? 'Close walkie-talkie' : 'Walkie-talkie', onClick: () => $('walkieBtn').click() });
@@ -5305,7 +5338,7 @@ function applySecure() {
 async function toggleSecure() {
   const on = !group?.secure;
   if (on && !(await popup({ icon: 'lock', title: 'Block screenshots in this chat?', text: `Everyone using the Intra Chat Android app won’t be able to take screenshots or record the screen in this chat. Browsers and iPhones can’t block screenshots, and nobody can stop a photo taken with another phone.`, ok: 'Block screenshots' }))) return;
-  try { await api('secure', { room: current, on }); group.secure = on; applySecure(); repoll?.(); toast(on ? 'Screenshots blocked in this chat' : 'Screenshots allowed again'); } catch (e) { toast(e.message); }
+  try { await api('secure', { room: current, on }); if (group) group.secure = on; applySecure(); repoll?.(); toast(on ? 'Screenshots blocked in this chat' : 'Screenshots allowed again'); } catch (e) { toast(e.message); }
 }
 // the "view once" switch for the next photo from the gallery (in the photo / GIF panel)
 let onceNext = false;
@@ -6247,7 +6280,7 @@ function renderChallenge(keepScroll) {
   tile('steps', 'Steps', fmtN(me1?.steps || 0)); tile('rank', 'My Rank', me1 ? String(me1.rank) : '–'); tile('pts', 'Points', fmtN(me1?.points || 0));
   mr.append(tiles);
   if (d.mine) {
-    const lv = d.mine.level, lc = el('button', 'ch-level lv-' + lv.idx); lc.type = 'button'; lc.onclick = () => openPointsHistory(c);
+    const lv = d.mine.level, lc = el('button', 'ch-level lv-' + lv.idx); lc.type = 'button'; lc.onclick = () => openPointsHistory(c); prefetchHistory(c);
     const badge = el('div', 'lv-badge'); badge.innerHTML = svgFor('trophy');
     const mid = el('div', 'lv-mid');
     const top = el('div', 'lv-top'); top.append(el('b', null, `${lv.name} level`));
@@ -6329,6 +6362,7 @@ function renderChallenge(keepScroll) {
     if (r.streak > 1) { const f = el('span', 'cr-streak'); f.append(icoEl('flame'), String(r.streak)); st.append(f); }
     m.append(st);
     row.tabIndex = 0; row.setAttribute('role', 'button'); row.onclick = () => r.uid === me.uid ? openPointsHistory(c) : openMemberCard(c, r.uid);
+    row.onpointerdown = () => r.uid === me.uid ? prefetchHistory(c) : prefetchMember(c, r.uid);      // a head start while the finger is down
     row.append(rk, av, m, el('div', 'cr-pts', r._game ? `${fmtN(r.gameBest)}\nbest` : `${fmtN(r.points)}\npts`));
     return row;
   };
@@ -6353,11 +6387,29 @@ function sheetLoading(id, title, cls) {
   sh.done = () => { wait.remove(); sh.inner.classList.add('sheet-filled'); };
   return sh;
 }
+// Fetched in the background when a challenge opens, so the panel opens already filled (and refreshes quietly)
+const phCache = new Map();               // challenge id → { at, h, p }
+function fetchHistory(c) {
+  const e = phCache.get(c.id) || {}; if (e.p) return e.p;
+  e.p = api('challenge/history', { room: 'general', id: c.id, today: localDay() }).then(h => { phCache.set(c.id, { at: Date.now(), h }); return h; }).finally(() => { const x = phCache.get(c.id); if (x) delete x.p; });
+  phCache.set(c.id, e); return e.p;
+}
+function prefetchHistory(c) { const e = phCache.get(c.id); if (!e?.p && (!e?.h || Date.now() - e.at > 30_000)) fetchHistory(c).catch(() => {}); }
 async function openPointsHistory(c) {
-  const { d, inner, done } = sheetLoading('pointsSheet', 'Points history', 'ph-sheet');
-  let h; try { h = await api('challenge/history', { room: 'general', id: c.id, today: localDay() }); } catch (e) { sheetClose(d); return toast(e.message); }
+  const cached = phCache.get(c.id)?.h;
+  if (cached) {
+    fillPointsHistory(c, cached);
+    fetchHistory(c).then(h => { if ($('pointsSheet')?.open && JSON.stringify(h) !== JSON.stringify(cached)) fillPointsHistory(c, h); }).catch(() => {});
+    return;
+  }
+  const { d, done } = sheetLoading('pointsSheet', 'Points history', 'ph-sheet');
+  let h; try { h = await fetchHistory(c); } catch (e) { sheetClose(d); return toast(e.message); }
   if (!d.open) return;
-  done();
+  done(); fillPointsHistory(c, h);
+}
+function fillPointsHistory(c, h) {
+  const { d, inner } = sheet('pointsSheet', 'Points history'); d.classList.add('ph-sheet');
+  if (!d.open) d.showModal();
   const sum = el('div', 'ph-sum');
   const lv = el('div', 'ph-lv lv-' + h.level.idx); lv.append(icoEl('trophy'), el('b', null, h.level.name));
   const tot = el('div', 'ph-total'); tot.append(el('b', null, fmtN(h.points)), el('small', null, 'points'));
@@ -6388,9 +6440,16 @@ async function openPointsHistory(c) {
   }
 }
 // Someone else's summary card
+const mcCache = new Map();               // `${challenge}/${uid}` → { at, p }
+function prefetchMember(c, uid) {
+  const k = `${c.id}/${uid}`, e = mcCache.get(k);
+  if (e && Date.now() - e.at < 30_000) return e.p;
+  const p = api('challenge/member', { room: 'general', id: c.id, uid, today: localDay() }); p.catch(() => mcCache.delete(k));
+  mcCache.set(k, { at: Date.now(), p }); return p;
+}
 async function openMemberCard(c, uid) {
   const { d, inner, done } = sheetLoading('memberSheet', '', 'mc-sheet');
-  let m; try { m = await api('challenge/member', { room: 'general', id: c.id, uid, today: localDay() }); } catch (e) { sheetClose(d); return toast(e.message); }
+  let m; try { m = await prefetchMember(c, uid); } catch (e) { sheetClose(d); return toast(e.message); }
   if (!d.open) return;
   done();
   const hero = el('div', 'mc-hero'); const av = el('div', 'avatar'); paintAvatar(av, m.name, { photo: m.photo });
