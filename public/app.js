@@ -87,6 +87,8 @@ const IC = {
   "plus": "<path d=\"M12 5v14M5 12h14\"/>",
   "stop": "<rect x=\"6\" y=\"6\" width=\"12\" height=\"12\" rx=\"2\"/>",
   "pause": "<path d=\"M9 5v14M15 5v14\"/>",
+  "bot": "<rect x=\"4\" y=\"8\" width=\"16\" height=\"12\" rx=\"3\"/><path d=\"M12 4v4M9 13h.01M15 13h.01M9.5 16.5h5M2 13v3M22 13v3\"/>",
+  "translate": "<path d=\"M4 5h9M8.5 3v2M6 5c.5 3 2.5 6 6 8M11 5c-.8 3.5-3.4 6.6-7 8.5M13 21l4.5-10 4.5 10M14.5 18h6\"/>",
   "gif": "<rect x=\"3\" y=\"5\" width=\"18\" height=\"14\" rx=\"2.5\"/><path d=\"M10 10H8.5a1.5 1.5 0 0 0-1.5 1.5v1A1.5 1.5 0 0 0 8.5 14H10v-2M13 10v4M16 14v-4h2M16 12h1.5\"/>"
   };
 const EMOJI_IC = {"🙂": "user", "🔑": "key", "👋": "logout", "🔒": "lock", "🔓": "unlock", "📍": "pin", "🔗": "link", "👑": "crown", "✏️": "pencil", "🗑️": "trash", "📲": "download", "🔔": "bell", "🔕": "bellOff", "👥": "users", "➕": "userPlus", "✨": "sparkles", "🎨": "image", "⚙️": "settings", "🔍": "search", "⏰": "clock", "📻": "radio", "👁️": "eye", "🌓": "contrast", "🚪": "logout", "💬": "message", "📷": "camera", "📅": "calendar", "🍽️": "coffee", "🎧": "headphones", "🚗": "car", "🏠": "home", "🤒": "thermometer", "🏖️": "sun", "🤝": "userCheck", "📡": "signal", "⏳": "hourglass", "🚫": "ban", "🖼️": "image", "🎙": "mic", "🔊": "volume", "📌": "pinned", "ℹ️": "info"};
@@ -435,7 +437,7 @@ function enterApp() {
   clearInterval(roomsTimer);
   roomsTimer = setInterval(() => { if (document.hidden) return; if (!current) refreshRooms(); loadFriends(); if (Date.now() - storiesAt > 60000) loadStories(); }, 15000);
   loadStories();
-  setupServiceWorker(); updateNotifBanner(); loadFriends(); renderSettings(); loadPrivacy();
+  setupServiceWorker(); updateNotifBanner(); loadFriends(); renderSettings(); loadPrivacy(); loadAiSettings().then(() => { if ($('settingsBody')?.childElementCount) renderSettings(); });
   if (nativeApp()) { setupNativePush(); configureStepSync(); configureNativeWalkie(); }
 }
 // Which messages we've read per chat → the server answers with unread counts for the list
@@ -772,6 +774,7 @@ function render(m, isPending) {
     const sep = document.createElement('div'); sep.className = 'day'; sep.textContent = dayLabel(m.ts); box.append(sep);
     lastRendered = null;
   }
+  if (m.sys === 'aicall' && m.aicall) { const c = aiCallCard(m); box.append(c); lastRendered = { who: null, ts: m.ts, day }; return c; }
   if (m.sys) {          // celebration / challenge notes: a centred pill, tap to open the step challenge
     const s = document.createElement('button'); s.className = 'sys-msg'; s.type = 'button'; s.dataset.key = m.key; s._msg = m;
     const tx = document.createElement('span'), tm = document.createElement('small'); tx.textContent = m.text; tm.textContent = timeLabel(m.ts);
@@ -1778,6 +1781,7 @@ function openMsgMenu(el) {
   if (!deleted) add('Remind me', '<svg viewBox="0 0 24 24"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 2.5M5 3 2 6M19 3l3 3"/></svg>', () => remindMsg(el));
   if (!deleted && (m.text || m.gif || m.audio)) add('Forward', svgFor('forward'), () => forwardMsg(m));
   if (!deleted && (m.text || m.gif || m.audio)) add('Share', svgFor('share'), () => shareMsg(m));
+  if (!deleted && m.text) add('Translate', svgFor('translate'), () => translateMsg(el, m.text));
   if (!deleted && m.text) add('Copy text', ICON.copy, async () => { try { await navigator.clipboard.writeText(m.text); toast('Copied'); } catch { toast('Couldn’t copy'); } });
   if (mine) add('Message info', ICON.info, () => messageInfo(el));
   if (!deleted && (mine || group?.isAdmin)) add(mine ? 'Delete for everyone' : 'Delete (admin)', ICON.trash, () => deleteMsg(el), 'danger');
@@ -2614,6 +2618,9 @@ function renderSettings() {
     renderSettings(); repoll();
   });
   if (isNativeApp()) row('radio', 'Walkie-talkie with app closed', closedWalkieOn() ? 'On — plays live even when Intra Chat is closed' : 'Off — tap to hear it live with the app closed', async () => { await setClosedWalkie(!closedWalkieOn()); renderSettings(); });
+  body.append(el('h3', 'sec-title', 'AI'));
+  row('bot', 'AI call assistant', aiMine.on ? `On — answers 1:1 calls you miss · summaries in ${aiLangName(aiMine.lang)}` : 'Off — let an AI answer calls you miss and take a message', openAiSettings);
+  row('translate', 'Translate messages into', aiLangName(aiTo()), pickAiTo);
   body.append(el('h3', 'sec-title', 'Health'));
   row('footprints', 'My steps', 'Walk mode, daily goal, streaks and badges', openMyStepsSheet);
   body.append(el('h3', 'sec-title', 'Stories'));
@@ -4980,20 +4987,23 @@ const inCall = () => !!callS.lk;
     if (!current) return;
     if (inCall()) return callS.room === current ? callOpen() : toast('You’re already in a call — hang up first');
     if (callS.info?.id) return callJoin(callS.info);
-    const v = await popup({ icon: 'phone', title: group?.dm ? `Call ${roomTitle(current)}` : 'Call this group', ok: '', cancel: 'Cancel', choices: [{ label: 'Voice call', value: 'voice', icon: 'phone' }, { label: 'Video call', value: 'video', icon: 'video' }] });
-    if (v) callStart(v === 'video');
+    const as = group?.dm ? await aiAssistantFor(current) : null;
+    const v = await popup({ icon: 'phone', title: group?.dm ? `Call ${roomTitle(current)}` : 'Call this group', ok: '', cancel: 'Cancel', choices: [{ label: 'Voice call', value: 'voice', icon: 'phone' }, { label: 'Video call', value: 'video', icon: 'video' },
+      ...(as?.on ? [{ label: `Talk to ${as.name}’s AI assistant`, value: 'ai', icon: 'bot' }] : [])] });
+    if (v === 'ai') aiCallOpen(current, as.name); else if (v) callStart(v === 'video');
   };
   $('walkieBtn').before(b);
 }
 async function callStart(video, game = false) {
-  let r; try { r = await api('call/start', { room: current, video, game }); } catch (e) { return toast(e.code === 'no_calls' ? 'Calls aren’t set up on this server yet' : e.message); }
-  callConnect(current, r, video, game);
+  const room = current, dm = !game && !!group?.dm;
+  let r; try { r = await api('call/start', { room, video, game }); } catch (e) { if (dm && await aiOfferAfterFail(room)) return; return toast(e.code === 'no_calls' ? 'Calls aren’t set up on this server yet' : e.message); }
+  callConnect(room, r, video, game, dm);
 }
 async function callJoin(info) {
   let r; try { r = await api('call/join', { room: current }); } catch (e) { return toast(e.message); }
   callConnect(current, r, !!info.video, !!info.game);
 }
-async function callConnect(room, r, video, game) {
+async function callConnect(room, r, video, game, outgoing = false) {
   if (inCall()) return;
   const L = await loadLiveKit().catch(() => null); if (!L) return toast('Couldn’t load calling');
   const lkRoom = new L.Room({ adaptiveStream: true, dynacast: true });
@@ -5010,9 +5020,12 @@ async function callConnect(room, r, video, game) {
     if (video) await lkRoom.localParticipant.setCameraEnabled(true, { facingMode: 'user' });
   } catch (e) {
     const why = String(e?.message || e);
-    toast(/permission|NotAllowed/i.test(String(e?.name) + why) ? 'Allow the microphone (and camera) for Intra Chat to call' : /invalid token|unauthorized/i.test(why) ? 'Calls aren’t working yet — the server’s LiveKit secret needs to be set' : 'Couldn’t connect the call: ' + why);
-    return callEnd(true);
+    const perm = /permission|NotAllowed/i.test(String(e?.name) + why);
+    callEnd(true);
+    if (outgoing && !perm && await aiOfferAfterFail(room)) return;
+    return toast(perm ? 'Allow the microphone (and camera) for Intra Chat to call' : /invalid token|unauthorized/i.test(why) ? 'Calls aren’t working yet — the server’s LiveKit secret needs to be set' : 'Couldn’t connect the call: ' + why);
   }
+  if (outgoing) aiNoAnswerWatch(lkRoom, room);
   callRender();
   callS.ping = setInterval(async () => { try { const p = await api('call/ping', { room, id: callS.id }); if (p.ended && !callS.lk?.remoteParticipants?.size) callEnd(true); } catch {} }, 20_000);
   callS.timer = setInterval(callTick, 1000);
@@ -5111,6 +5124,210 @@ function callBannerUpdate(info) {
   b.classList.remove('hidden'); b.innerHTML = '';
   b.append(icoEl(info.video ? 'video' : 'phone'), el('b', null, info.game ? 'Voice chat in the game' : `${info.video ? 'Video' : 'Voice'} call`), el('span', null, info.people.map(p => p.name).join(', ') || info.byName), el('em', null, 'Join'));
   b.onclick = () => inCall() ? toast('You’re already in a call — hang up first') : callJoin(info);
+}
+
+/* ---------------- AI: call assistant (answers 1:1 calls you miss) and translation ---------------- */
+let aiMine = { on: false, note: '', lang: 'en', available: false, langs: null };
+async function loadAiSettings() { try { const r = await api('ai/settings', { room: 'general' }); aiMine = { ...r.settings, available: r.available, langs: r.langs }; } catch {} }
+const AI_LANGS = { en: 'English', hi: 'Hindi', mr: 'Marathi', gu: 'Gujarati', bn: 'Bengali', ta: 'Tamil', te: 'Telugu', kn: 'Kannada', ml: 'Malayalam', pa: 'Punjabi', ur: 'Urdu',
+  es: 'Spanish', fr: 'French', de: 'German', it: 'Italian', pt: 'Portuguese', ru: 'Russian', ar: 'Arabic', tr: 'Turkish', ja: 'Japanese', ko: 'Korean', zh: 'Chinese', id: 'Indonesian', nl: 'Dutch' };
+const aiLangName = c => AI_LANGS[c] || 'English';
+const aiPhoneLang = () => { const c = (navigator.language || 'en').slice(0, 2).toLowerCase(); return AI_LANGS[c] ? c : 'en'; };
+const aiTo = () => AI_LANGS[store.get('ic-ai-to')] ? store.get('ic-ai-to') : aiPhoneLang();        // translate messages into…
+const aiSpeak = () => AI_LANGS[store.get('ic-ai-speak')] ? store.get('ic-ai-speak') : aiPhoneLang(); // the language you speak on assistant calls
+// speech engines want a region: Indian languages (and English here) as -IN
+const aiBcp = c => ({ en: navigator.language?.startsWith('en') ? navigator.language : 'en-IN', zh: 'zh-CN', ja: 'ja-JP', ko: 'ko-KR', ar: 'ar-SA', es: 'es-ES', fr: 'fr-FR', de: 'de-DE', it: 'it-IT', pt: 'pt-BR', ru: 'ru-RU', tr: 'tr-TR', id: 'id-ID', nl: 'nl-NL' })[c] || c + '-IN';
+async function aiPickLang(title, cur) {
+  const v = await popup({ icon: 'translate', title, ok: '', cancel: 'Cancel', choices: Object.entries(AI_LANGS).map(([value, label]) => ({ value, label, icon: value === cur ? 'check' : null, cls: value === cur ? 'primary' : '' })) });
+  return typeof v === 'string' ? v : null;
+}
+async function pickAiTo() { const v = await aiPickLang('Translate messages into', aiTo()); if (v) { store.set('ic-ai-to', v); renderSettings(); } }
+async function openAiSettings() {
+  await loadAiSettings();
+  for (;;) {
+    const s = aiMine;
+    const v = await popup({ icon: 'bot', title: 'AI call assistant',
+      text: `When you miss a 1:1 call, your assistant answers, tells the caller it’s your AI assistant, and takes a message in their language. You get the whole conversation and a short summary in this chat.${s.available ? '' : ' (It isn’t switched on for this server yet — the admin needs to add an AI key.)'}`,
+      ok: '', cancel: 'Done', choices: [
+        { label: s.on ? 'Turn off' : 'Turn on', value: 'toggle', icon: s.on ? 'x' : 'check', cls: s.on ? '' : 'primary' },
+        { label: s.note ? 'Edit note for callers' : 'Add a note for callers', value: 'note', icon: 'pencil' },
+        { label: `Summaries in ${aiLangName(s.lang)}`, value: 'lang', icon: 'translate' },
+      ] });
+    if (!v) break;
+    const set = { on: s.on, note: s.note, lang: s.lang };
+    if (v === 'toggle') set.on = !s.on;
+    if (v === 'note') { const n = await popup({ icon: 'pencil', title: 'Note for callers', text: 'What may your assistant tell people? E.g. “In class till 5. For urgent things, text me.” Leave empty to share nothing.', ok: 'Save', input: { value: s.note, placeholder: 'Optional', maxLength: 600 } }); if (n === null) continue; set.note = n; }
+    if (v === 'lang') { const l = await aiPickLang('Summaries in', s.lang); if (!l) continue; set.lang = l; }
+    try { const r = await api('ai/settings', { room: 'general', set }); aiMine = { ...r.settings, available: r.available, langs: r.langs }; toast(v === 'toggle' ? (set.on ? 'Your AI assistant will answer calls you miss' : 'AI assistant off') : 'Saved'); } catch (e) { toast(e.message); }
+  }
+  renderSettings();
+}
+// does the other person in this 1:1 chat have an assistant? (cached a minute)
+const aiAsCache = new Map();
+async function aiAssistantFor(room) {
+  const c = aiAsCache.get(room); if (c && Date.now() - c.at < 60_000) return c.r;
+  try { const r = await api('ai/assistant', { room }); aiAsCache.set(room, { at: Date.now(), r }); return r; } catch { return null; }
+}
+// the call couldn't connect: offer the assistant instead
+async function aiOfferAfterFail(room) {
+  const as = await aiAssistantFor(room); if (!as?.on) return false;
+  const v = await popup({ icon: 'bot', title: `Couldn’t reach ${as.name}`, text: `${as.name}’s AI assistant can take a message for them.`, ok: 'Talk to the assistant', cancel: 'Not now' });
+  if (v) aiCallOpen(room, as.name);
+  return true;
+}
+// a 1:1 call nobody picks up in 25 s: the assistant answers
+function aiNoAnswerWatch(lkRoom, room) {
+  setTimeout(async () => {
+    if (callS.lk !== lkRoom || lkRoom.remoteParticipants.size) return;
+    const as = await aiAssistantFor(room);
+    if (!as?.on || callS.lk !== lkRoom || lkRoom.remoteParticipants.size) return;
+    await callEnd(true);
+    aiCallOpen(room, as.name);
+  }, 25_000);
+}
+
+// Speech: the phone's own recogniser and voice (Android app: native plugin; browsers: Web Speech)
+const aiSpeech = {
+  native: () => isNativeApp(),
+  rec: null,
+  canListen() { return this.native() || !!(window.SpeechRecognition || window.webkitSpeechRecognition); },
+  // resolves with what was said ('' for silence); `onPart` gets live partial text
+  listen(lang, onPart) {
+    if (this.native()) {
+      const h = window.Capacitor.addListener?.('Speech', 'partial', d => onPart?.(d.text || ''));
+      return window.Capacitor.nativePromise('Speech', 'listen', { lang: aiBcp(lang) }).then(r => r.text || '', e => { if (/permission/i.test(e?.message)) throw e; return ''; }).finally(() => h?.then?.(x => x.remove()) ?? h?.remove?.());
+    }
+    const R = window.SpeechRecognition || window.webkitSpeechRecognition;
+    return new Promise((resolve, reject) => {
+      const r = new R(); this.rec = r; let text = '', done = false;
+      r.lang = aiBcp(lang); r.interimResults = true; r.continuous = false; r.maxAlternatives = 1;
+      r.onresult = e => { text = [...e.results].map(x => x[0].transcript).join(' ').trim(); onPart?.(text); };
+      r.onerror = e => { if (done) return; done = true; e.error === 'not-allowed' ? reject(new Error('permission')) : resolve(text); };
+      r.onend = () => { if (!done) { done = true; resolve(text); } };
+      try { r.start(); } catch { done = true; resolve(''); }
+    });
+  },
+  say(text, lang) {
+    if (!text) return Promise.resolve();
+    if (this.native()) return window.Capacitor.nativePromise('Speech', 'say', { text, lang: aiBcp(lang) }).catch(() => {});
+    if (!window.speechSynthesis) return Promise.resolve();
+    return new Promise(resolve => {
+      const u = new SpeechSynthesisUtterance(text), code = aiBcp(lang);
+      u.lang = code; u.voice = speechSynthesis.getVoices().find(v => v.lang.replace('_', '-') === code) || speechSynthesis.getVoices().find(v => v.lang.startsWith(code.slice(0, 2))) || null;
+      const t = setTimeout(resolve, 2000 + text.length * 120);      // some browsers never fire onend
+      u.onend = u.onerror = () => { clearTimeout(t); resolve(); };
+      speechSynthesis.cancel(); speechSynthesis.speak(u);
+    });
+  },
+  stop() {
+    if (this.native()) { window.Capacitor.nativePromise('Speech', 'stop').catch(() => {}); return; }
+    try { this.rec?.abort(); } catch {} this.rec = null;
+    try { window.speechSynthesis?.cancel(); } catch {}
+  },
+};
+
+// The assistant call screen (runs on the caller's phone)
+const aiC = { o: null, room: null, name: '', said: [], at: 0, ended: true, typed: null, timer: 0, layer: null };
+function aiCallOpen(room, name) {
+  if (!aiC.ended || inCall()) return;
+  Object.assign(aiC, { room, name, said: [], at: Date.now(), ended: false, typed: null, pending: '' });
+  const o = el('div', 'call-screen ai-call'); o.setAttribute('role', 'dialog'); o.setAttribute('aria-label', `${name}’s AI assistant`);
+  const top = el('div', 'call-top'); top.append(el('b', 'call-title', roomTitle(room)), el('span', 'call-time', '0:00'));
+  const hero = el('div', 'ai-hero'); const orb = el('div', 'ai-orb'); orb.append(icoEl('bot'));
+  hero.append(orb, el('b', 'ai-who', `${name}’s AI assistant`), el('span', 'ai-state', 'Connecting…'));
+  const lang = el('button', 'ai-lang'); lang.type = 'button'; lang.append(icoEl('translate'), el('span', null, 'You speak ' + aiLangName(aiSpeak())));
+  lang.onclick = async () => { const v = await aiPickLang('The language you speak', aiSpeak()); if (v) { store.set('ic-ai-speak', v); lang.lastChild.textContent = 'You speak ' + aiLangName(v); } };
+  const log = el('div', 'ai-log'); log.setAttribute('aria-live', 'polite');
+  const form = el('form', 'ai-type'); const inp = el('input'); inp.placeholder = aiSpeech.canListen() ? 'Or type here…' : 'Type your message…'; inp.maxLength = 600; inp.setAttribute('aria-label', 'Type to the assistant');
+  const send = el('button', 'icon-btn'); send.type = 'submit'; send.innerHTML = svgFor('send'); send.setAttribute('aria-label', 'Send');
+  form.append(inp, send);
+  form.onsubmit = e => { e.preventDefault(); const t = inp.value.trim(); if (!t) return; inp.value = ''; if (aiC.typed) aiC.typed(t); else { aiC.pending = (aiC.pending ? aiC.pending + ' ' : '') + t; aiSpeech.stop(); } };   // typed while it talks: interrupts it
+  const ctl = el('div', 'call-ctl'); const end = el('button', 'call-b end'); end.type = 'button'; end.innerHTML = svgFor('phoneOff'); end.setAttribute('aria-label', 'Hang up'); end.onclick = () => aiCallFinish();
+  ctl.append(end);
+  o.append(top, hero, lang, log, form, ctl); document.body.append(o); aiC.o = o;
+  aiC.layer = pushLayer(() => { aiC.layer = null; aiCallFinish(); });
+  aiC.timer = setInterval(() => { const s = Math.floor((Date.now() - aiC.at) / 1000); o.querySelector('.call-time').textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; }, 1000);
+  aiCallLoop();
+}
+function aiState(text, mode = '') { if (!aiC.o) return; aiC.o.querySelector('.ai-state').textContent = text; aiC.o.querySelector('.ai-orb').dataset.mode = mode; }
+function aiLine(who, text) {
+  const log = aiC.o?.querySelector('.ai-log'); if (!log) return null;
+  const p = el('p', 'ai-line ' + who); p.append(el('b', null, who === 'ai' ? 'Assistant' : 'You'), el('span', null, text));
+  log.append(p); log.scrollTop = log.scrollHeight; return p;
+}
+async function aiCallLoop() {
+  let quiet = 0;
+  while (!aiC.ended) {
+    aiState('Thinking…', 'think');
+    let r; try { r = await api('ai/turn', { room: aiC.room, lang: aiSpeak(), said: aiC.said }); }
+    catch (e) { if (aiC.ended) return; toast(e.message); return aiCallFinish(); }
+    if (aiC.ended) return;
+    if (r.reply) { aiC.said.push({ who: 'ai', text: r.reply }); aiLine('ai', r.reply); aiState('Speaking…', 'speak'); await aiSpeech.say(r.reply, aiSpeak()); }
+    if (r.end || aiC.ended) return aiCallFinish();
+    // the caller's turn: speech (or typing)
+    aiState(aiSpeech.canListen() ? 'Listening… speak now' : 'Type your message', 'listen');
+    let text = aiC.pending; aiC.pending = '';
+    const live = !text && aiSpeech.canListen() ? aiLine('caller', '…') : null;
+    if (!text) try {
+      text = await new Promise((resolve, reject) => {
+        aiC.typed = t => { aiSpeech.stop(); resolve(t); };
+        if (aiSpeech.canListen()) aiSpeech.listen(aiSpeak(), t => { if (live) live.lastChild.textContent = t || '…'; }).then(t => resolve(t), reject);
+      });
+    } catch (e) { live?.remove(); toast('Allow the microphone for Intra Chat to talk to the assistant — or type'); aiC.typed = null; text = await new Promise(res => { aiC.typed = res; aiState('Type your message', 'listen'); }); }
+    aiC.typed = null;
+    if (aiC.ended) return;
+    text = (text || '').trim();
+    if (!text) { live?.remove(); if (++quiet >= 2) return aiCallFinish(); continue; }
+    quiet = 0;
+    if (live) live.lastChild.textContent = text; else aiLine('caller', text);
+    aiC.said.push({ who: 'caller', text });
+  }
+}
+async function aiCallFinish() {
+  if (aiC.ended) return; aiC.ended = true;
+  aiSpeech.stop(); aiC.typed?.('');
+  clearInterval(aiC.timer);
+  const { room, name, said, at } = aiC;
+  aiC.o?.remove(); aiC.o = null;
+  if (aiC.layer) { const l = aiC.layer; aiC.layer = null; dropLayer(l); }
+  try { const r = await api('ai/finish', { room, lang: aiSpeak(), said, secs: Math.round((Date.now() - at) / 1000) }); if (r.posted) toast(`Message left for ${name}`); } catch (e) { toast(e.message); }
+  if (room === current) repoll?.();
+}
+
+// In the chat: "<caller> called and <name>’s assistant answered" with the summary, the transcript and Translate
+function aiCallCard(m) {
+  const a = m.aicall, c = el('div', 'ai-card' + (a.urgent ? ' urgent' : '')); c.dataset.key = m.key; c._msg = m;
+  const head = el('div', 'ai-card-head'); head.append(icoEl('bot'), el('b', null, `${a.forName}’s assistant took a call`));
+  if (a.urgent) head.append(el('span', 'ai-urgent', 'Urgent'));
+  head.append(el('small', null, `${m.name} · ${a.secs ? Math.max(1, Math.round(a.secs / 60)) + ' min · ' : ''}${timeLabel(m.ts)}`));
+  c.append(head);
+  if (a.summary) c.append(el('p', 'ai-sum', a.summary));
+  const tr = el('div', 'ai-tr hidden');
+  for (const s of a.said || []) { const p = el('p', 'ai-line ' + s.who); p.append(el('b', null, s.who === 'ai' ? 'Assistant' : m.name), el('span', null, s.text)); tr.append(p); }
+  const out = el('div', 'ai-trans hidden');
+  const acts = el('div', 'ai-card-acts');
+  const show = el('button', 'btn ghost small'); show.type = 'button'; show.textContent = `Transcript (${(a.said || []).length})`;
+  show.onclick = () => { const h = tr.classList.toggle('hidden'); show.textContent = h ? `Transcript (${(a.said || []).length})` : 'Hide transcript'; };
+  const tb = el('button', 'btn ghost small'); tb.type = 'button'; tb.append(icoEl('translate'), 'Translate');
+  tb.onclick = async () => {
+    const lines = [a.summary, ...(a.said || []).map(s => `${s.who === 'ai' ? 'Assistant' : m.name}: ${s.text}`)].filter(Boolean).join('\n');
+    tb.disabled = true;
+    try { const r = await api('ai/translate', { room: m.room || current, text: lines, to: aiTo() }); out.textContent = r.translation; out.classList.remove('hidden'); } catch (e) { toast(e.message); }
+    tb.disabled = false;
+  };
+  acts.append(show, tb);
+  const call = el('button', 'btn ghost small'); call.type = 'button'; call.append(icoEl('phone'), 'Call back'); call.onclick = () => $('callBtn')?.click();
+  if (a.for === me.uid) acts.append(call);
+  c.append(acts, tr, out);
+  return c;
+}
+// Translate any message (shown under it; tap again to hide)
+async function translateMsg(elm, text) {
+  const old = elm.querySelector('.msg-trans'); if (old) return old.remove();
+  const box = el('div', 'msg-trans'); box.append(icoEl('translate'), el('span', null, 'Translating…'));
+  elm.append(box);
+  try { const r = await api('ai/translate', { text, to: aiTo() }); box.lastChild.textContent = r.translation; box.title = `${r.from} → ${r.to}`; }
+  catch (e) { box.remove(); toast(e.code === 'no_ai' ? 'Translation isn’t switched on for this server yet' : e.message); }
 }
 
 /* ---------------- Hidden chats & privacy mode ---------------- */

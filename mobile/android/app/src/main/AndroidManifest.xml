@@ -67,6 +67,12 @@
         </service>
     </application>
 
+    <!-- AI call assistant: the phone's speech recogniser and text-to-speech (Android 11+ package visibility) -->
+    <queries>
+        <intent><action android:name="android.speech.RecognitionService" /></intent>
+        <intent><action android:name="android.intent.action.TTS_SERVICE" /></intent>
+    </queries>
+
     <!-- Permissions -->
 
     <uses-permission android:name="android.permission.INTERNET" />

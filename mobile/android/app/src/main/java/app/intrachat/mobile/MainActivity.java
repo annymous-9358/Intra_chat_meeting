@@ -20,6 +20,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(BiometricPlugin.class);  // fingerprint / face lock
         registerPlugin(FunPlugin.class);        // fun mode: friends set the lock / home screen
         registerPlugin(SharePlugin.class);      // share a message to other apps
+        registerPlugin(SpeechPlugin.class);     // AI call assistant: the phone's speech recognition and voice
         super.onCreate(savedInstanceState);
         takeRoom(getIntent());
 
