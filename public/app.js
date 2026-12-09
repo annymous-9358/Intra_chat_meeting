@@ -5147,7 +5147,7 @@ async function openAiSettings() {
   for (;;) {
     const s = aiMine;
     const v = await popup({ icon: 'bot', title: 'AI call assistant',
-      text: `When you miss a 1:1 call, your assistant answers, tells the caller it’s your AI assistant, and takes a message in their language. You get the whole conversation and a short summary in this chat.${s.available ? '' : ' (It isn’t switched on for this server yet — the admin needs to add an AI key.)'}`,
+      text: `When you miss a 1:1 call, your assistant answers, tells the caller it’s your AI assistant, and takes a message in their language. You get the whole conversation and a short summary in this chat.${s.available ? '' : ' (AI isn’t available on this server right now.)'}`,
       ok: '', cancel: 'Done', choices: [
         { label: s.on ? 'Turn off' : 'Turn on', value: 'toggle', icon: s.on ? 'x' : 'check', cls: s.on ? '' : 'primary' },
         { label: s.note ? 'Edit note for callers' : 'Add a note for callers', value: 'note', icon: 'pencil' },

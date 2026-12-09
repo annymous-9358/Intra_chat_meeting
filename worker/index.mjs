@@ -34,7 +34,8 @@ export default {
       country: req.cf?.country,
       health: health(env),
       youtubeKey: clean(env.YOUTUBE_API_KEY),
-      anthropicKey: clean(env.ANTHROPIC_API_KEY),   // AI call assistant and translation (set it as a secret)
+      workersAi: env.AI,                             // AI call assistant and translation: Workers AI's free daily allowance
+      anthropicKey: clean(env.ANTHROPIC_API_KEY),   // optional: use Claude instead (set it as a secret)
       livekit: { url: env.LIVEKIT_URL, apiKey: env.LIVEKIT_API_KEY, apiSecret: env.LIVEKIT_API_SECRET },
       // A waiting poll wakes at once for changes made in this Worker instance; for changes made in another instance
       // it checks D1, and every check costs CPU time (the free plan allows 10 ms per request). So it checks every

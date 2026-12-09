@@ -67,3 +67,20 @@ ok(s === 200 && d.translation === 'See you tomorrow at 10!' && d.from === 'Hindi
 opts = { pushSender: opts.pushSender };
 [, d] = await call('ai/assistant', { room }, K); ok(d.on === false, 'without an API key, callers never get the assistant');
 [s, d] = await call('ai/translate', { text: 'hi', to: 'hi' }, K); ok(s === 501 && d.code === 'no_ai', 'translation says it isn’t set up');
+
+// the free AI (Workers AI binding): same routes, an open model answering in JSON
+const runs = []; let wReply = () => '{"reply": "नमस्ते, मैं सेजल की AI असिस्टेंट हूँ।", "end": false}', wFail = null;
+const workersAi = { run: async (model, input) => { runs.push({ model, input }); if (wFail) throw new Error(wFail); return { choices: [{ finish_reason: 'stop', message: { content: wReply() } }] }; } };
+opts = { pushSender: opts.pushSender, workersAi };
+const D = await signup('dev', 'Dev');
+await call('friends/request', { uid: S.uid }, D); await call('friends/respond', { uid: D.uid, accept: true }, S);
+const [, dm2] = await call('friends/dm', { uid: S.uid }, D);
+[, d] = await call('ai/assistant', { room: dm2.room }, D); ok(d.on === true, 'with no API key, the free Workers AI powers the assistant');
+[s, d] = await call('ai/turn', { room: dm2.room, lang: 'hi', said: [] }, D);
+const w = runs.at(-1);
+ok(s === 200 && d.reply.startsWith('नमस्ते') && d.end === false, 'the free AI answers the call');
+ok(w.model.startsWith('@cf/') && w.input.messages[0].role === 'system' && w.input.messages[0].content.includes('Sejal') && w.input.messages[0].content.includes('JSON') && w.input.chat_template_kwargs.enable_thinking === false && w.input.response_format.type === 'json_schema', 'it gets the same instructions, JSON only, no slow “thinking”');
+wReply = () => 'Sure! ```json\n{"translation": "See you tomorrow", "from": "Hindi"}\n```';
+[s, d] = await call('ai/translate', { text: 'kal milte hain', to: 'en' }, D); ok(s === 200 && d.translation === 'See you tomorrow', 'its JSON is found even inside extra text');
+wFail = '4006: you have used up your daily free allocation of 10,000 neurons';
+[s, d] = await call('ai/translate', { text: 'kal milte hain', to: 'en' }, D); ok(s === 429 && /free AI allowance for today/.test(d.error), 'when the free daily allowance runs out, it says so');

@@ -29,3 +29,7 @@ crons = ["* * * * *"]
 
 [observability]
 enabled = true
+
+# Workers AI: the AI call assistant and translation (free daily allowance on the free plan, no key needed)
+[ai]
+binding = "AI"
