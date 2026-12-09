@@ -18,3 +18,9 @@ ok(d.messages.some(x => x.vnote?.url === url) && d.rooms.find(r => r.room === dm
 ok(sent.some(x => x.body === 'Video message'), 'the notification says “Video message”');
 [s] = await call('send', { room: dm.room, vnote: { url: 'https://evil.example/v.mp4', dur: 5 } }, A); ok(s === 400, 'only clips uploaded here');
 [, d] = await call('send', { room: dm.room, vnote: { url, dur: 600 } }, A); ok(d.message.vnote.dur === 60, 'at most a minute');
+// a normal video (camera / gallery), with a caption; and a photo shows as "Photo" in the list
+[s, d] = await call('send', { room: dm.room, text: 'Look!', video: { url, w: 720, h: 1280, dur: 9.94 } }, A);
+ok(s === 200 && d.message.video.w === 720 && d.message.video.dur === 9.9 && d.message.text === 'Look!', 'a video sends with its size, length and a caption');
+[s, d] = await call('send', { room: dm.room, video: { url, w: 720, h: 1280, dur: 5 }, once: true }, A); ok(s === 200 && d.message.once.kind === 'video' && !d.message.video, 'videos can be view once');
+await call('send', { room: dm.room, gif: { url, w: 600, h: 400 } }, A);
+[, d] = await call('poll', { room: dm.room }, B); ok(d.rooms.find(r => r.room === dm.room)?.last?.text === 'Photo', 'a photo shows as “Photo” in the chat list');

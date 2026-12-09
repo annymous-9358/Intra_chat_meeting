@@ -571,9 +571,9 @@ for (const c of document.querySelectorAll('#filterChips .chip-btn')) c.onclick =
 // Unread count for a chat: the server's count when we have it, else a dot (true) from the newest message
 // "📻 Walkie-talkie" / "Voice message" etc. → [icon, text] (old previews were stored with an emoji in front)
 function mediaKind(t) {
-  const m = String(t).match(/^(?:(?:🚫|📻|🎤|🎞️|🎞)\s*)?(Message deleted|Walkie-talkie(?: message)?|Voice message|Video message|GIF)$/u);
+  const m = String(t).match(/^(?:(?:🚫|📻|🎤|🎞️|🎞)\s*)?(Message deleted|Walkie-talkie(?: message)?|Voice message|Video message|Video|Photo|View-once photo|View-once video|GIF)$/u);
   if (!m) return null;
-  return [{ 'Message deleted': 'ban', 'GIF': 'gif', 'Voice message': 'mic', 'Video message': 'video' }[m[1]] || 'radio', m[1]];
+  return [{ 'Message deleted': 'ban', 'GIF': 'gif', 'Voice message': 'mic', 'Video message': 'video', 'Video': 'video', 'Photo': 'camera', 'View-once photo': 'camera', 'View-once video': 'video' }[m[1]] || 'radio', m[1]];
 }
 function unreadCount(r) {
   if (r.room === current || !r.last?.key || isMine(r.last)) return 0;
@@ -817,6 +817,10 @@ function render(m, isPending) {
     else if (!m.replyTo && !m.fwd) el.classList.add('photo-top');                        // picture flush at the top, caption below
   }
   if (m.vnote) { el.append(vnoteEl(m)); el.classList.add('vnote-msg'); }
+  if (m.video) {                     // a video from the camera / gallery: a still with play + length; tap plays full screen
+    el.append(videoBubble(m));
+    if (!m.text && !m.replyTo && !m.fwd) el.classList.add('photo-only'); else if (!m.replyTo && !m.fwd) el.classList.add('photo-top');
+  }
   if (m.once) { el.classList.add('once-msg'); el.append(onceEl(m, mine)); }
   if (m.audio) {
     el.append(voicePlayer(m.audio, m.localUrl));
@@ -5054,71 +5058,235 @@ function vnoteEl(m) {
   };
   return box;
 }
-// the recorder: a round live preview from the front camera, record up to 60 s, then send or retake
-async function recordVnote() {
+// The camera, like WhatsApp: tap the camera icon for Photo / Video (flash, flip, gallery, then a preview with a caption,
+// view once and Send); press and hold it for a quick round video note (release to send, slide left to cancel,
+// slide up to lock and record hands-free).
+const CAM_MAX_S = 60;
+const camMime = () => ['video/webm;codecs=vp8,opus', 'video/webm', 'video/mp4'].find(t => window.MediaRecorder?.isTypeSupported?.(t)) || '';
+async function camStream(front, audio = true, square = false) {
+  const video = square ? { facingMode: front ? 'user' : 'environment', width: { ideal: 480 }, height: { ideal: 480 }, aspectRatio: 1 } : { facingMode: front ? 'user' : 'environment', width: { ideal: 1280 }, height: { ideal: 1920 } };
+  return navigator.mediaDevices.getUserMedia({ video, audio: audio ? { echoCancellation: true, noiseSuppression: true } : false });
+}
+const camTorch = async (stream, on) => { const t = stream?.getVideoTracks()[0]; try { if (t?.getCapabilities?.().torch) { await t.applyConstraints({ advanced: [{ torch: on }] }); return true; } } catch {} return false; };
+const camCanTorch = stream => !!stream?.getVideoTracks()[0]?.getCapabilities?.().torch;
+const ICON_BOLT = '<svg viewBox="0 0 24 24"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></svg>', ICON_BOLT_OFF = '<svg viewBox="0 0 24 24"><path d="M13 2 9.5 6.7M7.3 9.6 4 14h7l-1 8 4.6-6.1M16.7 12.4 19 10h-5.5M3 3l18 18"/></svg>';
+
+async function openCamera(startMode = 'photo') {
   if (!current) return;
-  if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) return toast('Video messages aren’t supported here');
+  if (!navigator.mediaDevices?.getUserMedia) return toast('The camera isn’t available here');
   const room = current;
-  let stream, rec = null, chunks = [], blob = null, t0 = 0, timer = 0, front = true, url = null;
-  const o = el('div', 'vnote-rec'); o.setAttribute('role', 'dialog'); o.setAttribute('aria-label', 'Record a video message');
-  const view = el('div', 'vnote-view'); const live = document.createElement('video'); live.playsInline = true; live.muted = true; live.autoplay = true; live.className = 'mirror';
-  const ring = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); ring.setAttribute('viewBox', '0 0 100 100'); ring.classList.add('vnote-ring', 'rec'); ring.innerHTML = '<circle cx="50" cy="50" r="48" pathLength="100"/>';
-  view.append(live, ring);
-  const status = el('div', 'vnote-status', 'Tap the button to record · up to 60 s');
-  const ctl = el('div', 'vnote-ctl');
-  const btn = (cls, icon, label) => { const b = el('button', 'vnote-b ' + cls); b.type = 'button'; b.innerHTML = svgFor(icon); b.setAttribute('aria-label', label); b.title = label; return b; };
-  const close = btn('x', 'x', 'Cancel'), flip = btn('flip', 'flip', 'Switch camera'), recB = btn('rec', 'video', 'Record'), redo = btn('redo hidden', 'flip', 'Record again'), send = btn('send hidden', 'send', 'Send');
-  redo.innerHTML = svgFor('x'); redo.setAttribute('aria-label', 'Discard and record again');
-  const once1 = el('button', 'vnote-b once-t'); once1.type = 'button'; once1.textContent = '1'; once1.title = 'View once'; once1.setAttribute('aria-label', 'View once'); once1.setAttribute('aria-pressed', 'false');
-  once1.onclick = () => { const on = once1.getAttribute('aria-pressed') !== 'true'; once1.setAttribute('aria-pressed', String(on)); once1.classList.toggle('on', on); toast(on ? 'View once: they can watch it one time' : 'View once off'); };
-  ctl.append(close, flip, redo, recB, once1, send);
-  o.append(view, status, ctl); document.body.append(o);
-  const layer = pushLayer(() => finish());
-  const c = ring.querySelector('circle');
-  const start = async () => {
-    stream?.getTracks().forEach(t => t.stop());
-    try { stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: front ? 'user' : 'environment', width: { ideal: 480 }, height: { ideal: 480 }, aspectRatio: 1 }, audio: { echoCancellation: true, noiseSuppression: true } }); }
-    catch { toast('Allow the camera and microphone for Intra Chat'); return finish(); }
-    live.srcObject = stream; live.classList.toggle('mirror', front); live.play().catch(() => {});
+  let stream = null, front = false, mode = startMode, flash = false, rec = null, chunks = [], t0 = 0, timer = 0, closed = false;
+  const o = el('div', 'cam'); o.setAttribute('role', 'dialog'); o.setAttribute('aria-label', 'Camera');
+  const live = document.createElement('video'); live.className = 'cam-live'; live.playsInline = true; live.muted = true; live.autoplay = true;
+  const flashFx = el('div', 'cam-flashfx');
+  const top = el('div', 'cam-top');
+  const btn = (cls, html, label) => { const b = el('button', cls); b.type = 'button'; b.innerHTML = html; b.setAttribute('aria-label', label); b.title = label; return b; };
+  const closeB = btn('cam-ic', svgFor('x'), 'Close'), flashB = btn('cam-ic', ICON_BOLT_OFF, 'Flash off');
+  const pill = el('span', 'cam-time hidden', '0:00');
+  top.append(closeB, pill, flashB);
+  const bottom = el('div', 'cam-bottom');
+  const modes = el('div', 'cam-modes'); const mV = el('button', 'cam-mode', 'Video'), mP = el('button', 'cam-mode', 'Photo'); mV.type = mP.type = 'button'; modes.append(mV, mP);
+  const row = el('div', 'cam-row');
+  const galB = btn('cam-ic big', svgFor('image'), 'Gallery'), shutter = btn('cam-shutter', '<i></i>', 'Take photo'), flipB = btn('cam-ic big', svgFor('flip'), 'Switch camera');
+  row.append(galB, shutter, flipB); bottom.append(modes, row);
+  const hint = el('div', 'cam-hint', 'Tap for photo');
+  const pick = document.createElement('input'); pick.type = 'file'; pick.accept = 'image/*,video/*'; pick.hidden = true;
+  o.append(live, flashFx, top, hint, bottom, pick); document.body.append(o);
+  const layer = pushLayer(() => close(true));
+  const paintMode = () => {
+    mV.classList.toggle('on', mode === 'video'); mP.classList.toggle('on', mode === 'photo'); o.dataset.mode = mode;
+    shutter.setAttribute('aria-label', mode === 'video' ? 'Record video' : 'Take photo'); hint.textContent = mode === 'video' ? 'Tap to record · up to a minute' : 'Tap for photo';
   };
-  function finish() { clearInterval(timer); try { rec?.state === 'recording' && rec.stop(); } catch {} stream?.getTracks().forEach(t => t.stop()); if (url) URL.revokeObjectURL(url); o.remove(); if (layer) dropLayer(layer); }
-  const stopRec = () => { if (rec?.state === 'recording') rec.stop(); };
-  recB.onclick = () => {
-    if (rec?.state === 'recording') return stopRec();
-    const mime = ['video/webm;codecs=vp8,opus', 'video/webm', 'video/mp4'].find(t => MediaRecorder.isTypeSupported?.(t)) || '';
-    chunks = []; rec = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: 900_000, audioBitsPerSecond: 48_000 } : undefined);
+  const paintFlash = () => { flashB.innerHTML = flash ? ICON_BOLT : ICON_BOLT_OFF; flashB.classList.toggle('on', flash); flashB.setAttribute('aria-label', flash ? 'Flash on' : 'Flash off'); flashB.title = flashB.getAttribute('aria-label'); };
+  async function start() {
+    stream?.getTracks().forEach(t => t.stop());
+    try { stream = await camStream(front, true); } catch { try { stream = await camStream(front, false); } catch { toast('Allow the camera for Intra Chat'); return close(); } }
+    if (closed) return stream.getTracks().forEach(t => t.stop());
+    live.srcObject = stream; live.classList.toggle('mirror', front); live.play().catch(() => {});
+  }
+  function close(fromBack) {
+    if (closed) return; closed = true; clearInterval(timer);
+    try { rec?.state === 'recording' && rec.stop(); } catch {}
+    stream?.getTracks().forEach(t => t.stop()); o.remove(); if (!fromBack) dropLayer(layer);
+  }
+  async function takePhoto() {
+    if (flash) { if (front || !(await camTorch(stream, true))) { flashFx.classList.add('on'); await new Promise(r => setTimeout(r, 260)); } else await new Promise(r => setTimeout(r, 350)); }
+    const w = live.videoWidth, h = live.videoHeight; if (!w) return;
+    const c = document.createElement('canvas'); c.width = w; c.height = h; const g = c.getContext('2d');
+    if (front) { g.translate(w, 0); g.scale(-1, 1); }
+    g.drawImage(live, 0, 0, w, h);
+    flashFx.classList.remove('on'); if (flash && !front) camTorch(stream, false);
+    o.classList.add('snap'); setTimeout(() => o.classList.remove('snap'), 180);
+    const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.9));
+    preview({ blob, kind: 'photo', w, h });
+  }
+  function startVideo() {
+    const mime = camMime(); chunks = [];
+    rec = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: 1_600_000, audioBitsPerSecond: 64_000 } : undefined);
     rec.ondataavailable = e => e.data.size && chunks.push(e.data);
     rec.onstop = () => {
-      clearInterval(timer); o.classList.remove('recording');
-      const secs = Math.max(1, Math.round((Date.now() - t0) / 100) / 10);
-      blob = new Blob(chunks, { type: rec.mimeType || mime || 'video/webm' }); blob.secs = secs;
-      url = URL.createObjectURL(blob); live.srcObject = null; live.src = url; live.muted = false; live.loop = true; live.classList.toggle('mirror', front); live.play().catch(() => {});
-      status.textContent = `${fmtDur(secs)} · send it, or record again`;
-      recB.classList.add('hidden'); flip.classList.add('hidden'); redo.classList.remove('hidden'); send.classList.remove('hidden');
+      clearInterval(timer); o.classList.remove('recording'); pill.classList.add('hidden'); if (flash && !front) camTorch(stream, false);
+      if (closed) return;
+      const blob = new Blob(chunks, { type: (rec.mimeType || mime || 'video/webm').split(';')[0] });
+      preview({ blob, kind: 'video', w: live.videoWidth, h: live.videoHeight, dur: Math.round((Date.now() - t0) / 100) / 10, mirror: front });
     };
-    rec.start(250); t0 = Date.now(); o.classList.add('recording'); recB.innerHTML = svgFor('stop'); recB.setAttribute('aria-label', 'Stop');
-    timer = setInterval(() => { const s = (Date.now() - t0) / 1000; c.style.strokeDashoffset = String(100 - Math.min(100, s / 60 * 100)); status.textContent = `Recording… ${fmtDur(s)} · tap to stop`; if (s >= 60) stopRec(); }, 200);
+    if (flash && !front) camTorch(stream, true);
+    rec.start(250); t0 = Date.now(); o.classList.add('recording'); pill.classList.remove('hidden');
+    timer = setInterval(() => { const s = (Date.now() - t0) / 1000; pill.textContent = fmtDur(s); if (s >= CAM_MAX_S) rec.stop(); }, 250);
+  }
+  shutter.onclick = () => { if (mode === 'photo') return takePhoto(); if (rec?.state === 'recording') return rec.stop(); startVideo(); };
+  mV.onclick = () => { if (rec?.state !== 'recording') { mode = 'video'; paintMode(); } };
+  mP.onclick = () => { if (rec?.state !== 'recording') { mode = 'photo'; paintMode(); } };
+  // swipe left / right on the viewfinder switches the mode
+  let sx = null; live.onpointerdown = e => { sx = e.clientX; }; live.onpointerup = e => { if (sx !== null && Math.abs(e.clientX - sx) > 60 && rec?.state !== 'recording') { mode = e.clientX < sx ? 'photo' : 'video'; paintMode(); } sx = null; };
+  flipB.onclick = () => { if (rec?.state === 'recording') return; front = !front; start(); };
+  flashB.onclick = () => { flash = !flash; paintFlash(); if (flash && !front && !camCanTorch(stream)) toast('This camera has no flash — the screen will light up for selfies'); };
+  closeB.onclick = () => close();
+  galB.onclick = () => pick.click();
+  pick.onchange = async () => {
+    const f = pick.files[0]; pick.value = ''; if (!f) return;
+    if (f.type.startsWith('video/')) {
+      if (f.size > 20 * 1024 * 1024) return toast('That video is too large (max 20 MB)');
+      const meta = await new Promise(res => { const v = document.createElement('video'); v.preload = 'metadata'; v.onloadedmetadata = () => res({ w: v.videoWidth, h: v.videoHeight, dur: v.duration }); v.onerror = () => res({}); v.src = URL.createObjectURL(f); });
+      preview({ blob: f, kind: 'video', ...meta, fromGallery: true });
+    } else if (f.type.startsWith('image/')) {
+      let up = f;
+      if (f.type !== 'image/gif' && f.size > 1.5 * 1024 * 1024) { try { for (const [mx, q] of [[2560, .9], [2048, .86], [1600, .82]]) { up = await (await fetch(await shrinkImage(f, mx, q))).blob(); if (up.size <= 3.8 * 1024 * 1024) break; } } catch { return toast('That doesn’t look like an image'); } }
+      const meta = await new Promise(res => { const i = new Image(); i.onload = () => res({ w: i.naturalWidth, h: i.naturalHeight }); i.onerror = () => res({}); i.src = URL.createObjectURL(up); });
+      if (!meta.w) return toast('That doesn’t look like an image');
+      preview({ blob: up, kind: 'photo', ...meta, fromGallery: true });
+    } else toast('Pick a photo or a video');
   };
-  flip.onclick = () => { front = !front; start(); };
-  redo.onclick = () => { blob = null; if (url) URL.revokeObjectURL(url); url = null; live.src = ''; live.loop = false; live.muted = true; c.style.strokeDashoffset = '100';
-    recB.innerHTML = svgFor('video'); recB.setAttribute('aria-label', 'Record'); recB.classList.remove('hidden'); flip.classList.remove('hidden'); redo.classList.add('hidden'); send.classList.add('hidden');
-    status.textContent = 'Tap the button to record · up to 60 s'; start(); };
-  close.onclick = () => finish();
-  send.onclick = async () => {
-    if (!blob) return;
-    send.disabled = true; status.textContent = 'Sending…';
-    try {
-      const u = await upload(new File([blob], 'video-message.' + (blob.type.includes('mp4') ? 'mp4' : 'webm'), { type: blob.type.split(';')[0] }), 'video', room);
-      await api('send', { room, vnote: { url: u, dur: blob.secs }, once: once1.getAttribute('aria-pressed') === 'true' || undefined });
-      finish(); if (room === current) repoll?.();
-    } catch (e) { toast(e.message); send.disabled = false; status.textContent = 'Couldn’t send — try again'; }
+  // preview: caption, view once, send (or back to the camera)
+  function preview(item) {
+    const pv = el('div', 'cam-preview'); const url = URL.createObjectURL(item.blob);
+    let media;
+    if (item.kind === 'video') { media = document.createElement('video'); media.src = url; media.playsInline = true; media.autoplay = true; media.loop = true; media.controls = false; media.onclick = () => media.paused ? media.play() : media.pause(); }
+    else { media = document.createElement('img'); media.src = url; media.alt = 'Photo to send'; }
+    media.className = 'cam-media';
+    const ptop = el('div', 'cam-top'); const back = btn('cam-ic', svgFor('x'), 'Discard'); ptop.append(back);
+    const bar = el('form', 'cam-send');
+    const once = btn('cam-once', '1', 'View once'); once.setAttribute('aria-pressed', 'false');
+    const cap = el('input', 'cam-caption'); cap.placeholder = 'Add a caption…'; cap.maxLength = 1000; cap.setAttribute('aria-label', 'Caption');
+    const go = el('button', 'cam-go'); go.type = 'submit'; go.innerHTML = svgFor('send'); go.setAttribute('aria-label', 'Send');
+    bar.append(once, cap, go);
+    pv.append(media, ptop, bar); o.append(pv);
+    once.onclick = () => { const on = once.getAttribute('aria-pressed') !== 'true'; once.setAttribute('aria-pressed', String(on)); once.classList.toggle('on', on); cap.disabled = on; cap.placeholder = on ? 'View once — no caption' : 'Add a caption…'; if (on) cap.value = ''; toast(on ? 'View once: they can open it one time' : 'View once off'); };
+    back.onclick = () => { URL.revokeObjectURL(url); pv.remove(); };
+    bar.onsubmit = async e => {
+      e.preventDefault(); go.disabled = true;
+      const caption = cap.value.trim(), isOnce = once.getAttribute('aria-pressed') === 'true';
+      close(); toast(item.kind === 'video' ? 'Sending video…' : 'Sending photo…');
+      try {
+        if (item.kind === 'video') {
+          const u = await upload(new File([item.blob], 'video.' + (item.blob.type.includes('mp4') ? 'mp4' : 'webm'), { type: item.blob.type || 'video/webm' }), 'video', room);
+          await api('send', { room, text: isOnce ? '' : caption, video: { url: u, w: item.w, h: item.h, dur: item.dur }, once: isOnce || undefined });
+        } else {
+          const u = await upload(new File([item.blob], 'photo.jpg', { type: item.blob.type || 'image/jpeg' }), null, room);
+          await api('send', { room, text: isOnce ? '' : caption, gif: { url: u, w: item.w, h: item.h }, once: isOnce || undefined });
+        }
+        if (room === current) repoll?.();
+      } catch (err) { toast('Not sent — ' + err.message); }
+    };
+  }
+  paintMode(); paintFlash(); await start();
+}
+
+// a video in the chat: a still with play + its length (render() has a local `el`, so this lives outside it)
+function videoBubble(m) {
+  const box = el('div', 'vid'); const w = m.video.w || 9, h = m.video.h || 16;
+  box.style.aspectRatio = `${w} / ${Math.min(h, w * 1.6)}`;
+  const v = document.createElement('video'); v.src = m.video.url + '#t=0.1'; v.preload = 'metadata'; v.muted = true; v.playsInline = true;
+  const play = el('span', 'vnote-play'); play.innerHTML = svgFor('play');
+  const d = el('span', 'vid-dur'); d.append(icoEl('video'), fmtDur(m.video.dur || 0));
+  box.append(v, play, d); box.onclick = e => { e.stopPropagation(); playVideo(m.video.url); };
+  return box;
+}
+// a video, full screen (with controls)
+function playVideo(url) {
+  const o = el('div', 'once-viewer vid-viewer'); o.setAttribute('role', 'dialog'); o.setAttribute('aria-label', 'Video');
+  const top = el('div', 'once-top'); top.append(el('small', null, ''));
+  const x = el('button', 'icon-btn'); x.type = 'button'; x.innerHTML = svgFor('x'); x.setAttribute('aria-label', 'Close'); top.append(x);
+  const v = document.createElement('video'); v.src = url; v.controls = true; v.autoplay = true; v.playsInline = true;
+  o.append(top, v); document.body.append(o);
+  const layer = pushLayer(() => close(true));
+  function close(fromBack) { v.pause(); v.removeAttribute('src'); o.remove(); if (!fromBack) dropLayer(layer); }
+  x.onclick = () => close();
+}
+// Press and hold the camera icon: a round video note, recorded while you hold
+function bindVnoteHold(btn) {
+  let state = null;              // { o, stream, rec, chunks, t0, timer, locked, x0, y0, front, pointer, cancelled }
+  let downAt = 0, holdT = 0;
+  btn.addEventListener('pointerdown', e => {
+    if (e.button !== 0 && e.pointerType === 'mouse') return;
+    downAt = Date.now(); btn.setPointerCapture(e.pointerId);
+    holdT = setTimeout(() => startNote(e), 260);
+  });
+  btn.addEventListener('pointermove', e => {
+    if (!state || state.locked) return;
+    const dx = e.clientX - state.x0, dy = e.clientY - state.y0;
+    state.o.style.setProperty('--dx', Math.min(0, dx) + 'px'); state.o.style.setProperty('--dy', Math.min(0, dy) + 'px');
+    if (dx < -110) cancelNote();
+    else if (dy < -90) lockNote();
+  });
+  const up = () => {
+    clearTimeout(holdT);
+    if (!state) { if (Date.now() - downAt < 260) openCamera('photo'); return; }      // a tap opens the camera
+    if (!state.locked) finishNote(true);
   };
-  await start();
+  btn.addEventListener('pointerup', up); btn.addEventListener('pointercancel', () => { clearTimeout(holdT); if (state && !state.locked) cancelNote(); });
+  btn.onclick = e => e.preventDefault();
+  async function startNote(e) {
+    if (!current || !navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) return toast('Video messages aren’t supported here');
+    navigator.vibrate?.(20);
+    const o = el('div', 'qv'); o.setAttribute('role', 'dialog'); o.setAttribute('aria-label', 'Recording a video message');
+    const pill = el('span', 'qv-time', '0:00');
+    const view = el('div', 'qv-view'); const v = document.createElement('video'); v.playsInline = true; v.muted = true; v.autoplay = true; v.className = 'mirror';
+    const ring = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); ring.setAttribute('viewBox', '0 0 100 100'); ring.classList.add('vnote-ring', 'rec'); ring.innerHTML = '<circle cx="50" cy="50" r="49" pathLength="100"/>';
+    view.append(v, ring);
+    const flip = el('button', 'qv-flip'); flip.type = 'button'; flip.innerHTML = svgFor('flip'); flip.setAttribute('aria-label', 'Switch camera');
+    const lock = el('div', 'qv-lock'); lock.innerHTML = svgFor('lock') + '<svg viewBox="0 0 24 24" class="qv-up"><path d="M6 15l6-6 6 6"/></svg>';
+    const slide = el('div', 'qv-slide', '‹  Slide to cancel');
+    const acts = el('div', 'qv-acts hidden'); const del = el('button', 'qv-del'); del.type = 'button'; del.innerHTML = svgFor('trash'); del.setAttribute('aria-label', 'Delete');
+    const send = el('button', 'qv-send'); send.type = 'button'; send.innerHTML = svgFor('send'); send.setAttribute('aria-label', 'Send'); acts.append(del, send);
+    o.append(pill, view, flip, lock, slide, acts); document.body.append(o);
+    state = { o, v, ring, pill, front: true, x0: e.clientX, y0: e.clientY, room: current, chunks: [], locked: false };
+    const s = state;
+    try { s.stream = await camStream(true, true, true); } catch { toast('Allow the camera and microphone for Intra Chat'); return teardown(); }
+    if (state !== s) return s.stream.getTracks().forEach(t => t.stop());
+    v.srcObject = s.stream; v.play().catch(() => {});
+    const mime = camMime();
+    s.rec = new MediaRecorder(s.stream, mime ? { mimeType: mime, videoBitsPerSecond: 900_000, audioBitsPerSecond: 48_000 } : undefined);
+    s.rec.ondataavailable = ev => ev.data.size && s.chunks.push(ev.data);
+    s.rec.start(250); s.t0 = Date.now();
+    const c = ring.querySelector('circle');
+    s.timer = setInterval(() => { const t = (Date.now() - s.t0) / 1000; pill.textContent = fmtDur(t); c.style.strokeDashoffset = String(100 - Math.min(100, t / CAM_MAX_S * 100)); if (t >= CAM_MAX_S) finishNote(true); }, 200);
+    flip.onclick = async ev => { ev.stopPropagation(); s.front = !s.front; try { const ns = await camStream(s.front, false, true); const nt = ns.getVideoTracks()[0]; const old = s.stream.getVideoTracks()[0]; s.stream.removeTrack(old); old.stop(); s.stream.addTrack(nt); v.srcObject = s.stream; v.classList.toggle('mirror', s.front); } catch { toast('Couldn’t switch camera'); } };
+    del.onclick = () => cancelNote(); send.onclick = () => finishNote(true);
+  }
+  function lockNote() { if (!state || state.locked) return; state.locked = true; state.o.classList.add('locked'); state.o.querySelector('.qv-acts').classList.remove('hidden'); navigator.vibrate?.(15); }
+  function cancelNote() { if (!state) return; state.cancelled = true; finishNote(false); toast('Video message cancelled'); }
+  function finishNote(sendIt) {
+    const s = state; if (!s) return; state = null; clearInterval(s.timer);
+    const secs = Math.round((Date.now() - (s.t0 || Date.now())) / 100) / 10;
+    const done = () => {
+      teardown(s);
+      if (!sendIt || s.cancelled || !s.chunks.length) return;
+      if (secs < 1) return toast('Hold to record a video message');
+      const blob = new Blob(s.chunks, { type: (s.rec.mimeType || 'video/webm').split(';')[0] });
+      (async () => {
+        try { const u = await upload(new File([blob], 'video-message.' + (blob.type.includes('mp4') ? 'mp4' : 'webm'), { type: blob.type }), 'video', s.room); await api('send', { room: s.room, vnote: { url: u, dur: secs } }); if (s.room === current) repoll?.(); }
+        catch (err) { toast('Not sent — ' + err.message); }
+      })();
+    };
+    if (s.rec?.state === 'recording') { s.rec.onstop = done; s.rec.stop(); } else done();
+  }
+  function teardown(s = state) { s?.stream?.getTracks().forEach(t => t.stop()); s?.o?.remove(); if (s === state) state = null; }
 }
 {
-  // the camera button in the message box (hidden while you type, like the mic)
-  const b = document.createElement('button'); b.type = 'button'; b.className = 'icon-btn in-btn'; b.id = 'vnoteBtn'; b.setAttribute('aria-label', 'Record a video message'); b.title = 'Video message';
-  b.innerHTML = svgFor('camera'); b.onclick = recordVnote; $('gifBtn').after(b);
+  // the camera button in the message box (hidden while you type, like the mic): tap = camera, hold = video note
+  const b = document.createElement('button'); b.type = 'button'; b.className = 'icon-btn in-btn'; b.id = 'vnoteBtn'; b.setAttribute('aria-label', 'Camera — tap for photo or video, hold for a video message'); b.title = 'Camera (hold for a video message)';
+  b.innerHTML = svgFor('camera'); b.style.touchAction = 'none'; $('gifBtn').after(b); bindVnoteHold(b);
 }
 
 /* ---------------- View once & screenshot blocking ---------------- */
@@ -5167,7 +5335,7 @@ async function openOnce(m) {
   const top = el('div', 'once-top'); top.append(el('span', 'once-1', '1'), el('b', null, m.name), el('small', null, isNativeApp() ? 'View once · screenshots blocked' : 'View once'));
   const x = el('button', 'icon-btn'); x.type = 'button'; x.innerHTML = svgFor('x'); x.setAttribute('aria-label', 'Close'); top.append(x);
   let media;
-  if (r.vnote) { media = document.createElement('video'); media.src = r.vnote.url; media.playsInline = true; media.autoplay = true; media.className = 'once-video'; media.onended = () => close(); }
+  if (r.vnote || r.video) { media = document.createElement('video'); media.src = (r.vnote || r.video).url; media.playsInline = true; media.autoplay = true; media.className = 'once-video'; media.onended = () => close(); }
   else { media = document.createElement('img'); media.src = r.gif.url; media.alt = 'View-once photo'; media.draggable = false; }
   media.oncontextmenu = e => e.preventDefault();
   o.append(top, media); document.body.append(o);
