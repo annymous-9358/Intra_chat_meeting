@@ -5158,31 +5158,50 @@ async function aiPickLang(title, cur) {
   return typeof v === 'string' ? v : null;
 }
 async function pickAiTo() { const v = await aiPickLang('Translate messages into', aiTo()); if (v) { store.set('ic-ai-to', v); renderSettings(); } }
+// AI call assistant settings: one panel — a switch for on/off, then the options (dimmed while it's off). Changes save at once.
 async function openAiSettings() {
+  const { d, inner } = sheet('aiSettingsSheet', 'AI call assistant'); d.classList.add('ai-set');
+  if (!d.open) d.showModal();
   await loadAiSettings();
-  for (;;) {
-    const s = aiMine;
-    const v = await popup({ icon: 'bot', title: 'AI call assistant',
-      text: `When you miss a 1:1 call, your assistant answers, tells the caller it’s your AI assistant, and takes a message in their language. You get the whole conversation and a short summary in this chat.${s.available ? '' : ' (AI isn’t available on this server right now.)'}`,
-      ok: '', cancel: 'Done', choices: [
-        { label: s.on ? 'Turn off' : 'Turn on', value: 'toggle', icon: s.on ? 'x' : 'check', cls: s.on ? '' : 'primary' },
-        { label: s.note ? 'Edit note for callers' : 'Add a note for callers', value: 'note', icon: 'pencil' },
-        { label: `Answers after ${s.after || 15} seconds of ringing`, value: 'after', icon: 'hourglass' },
-        { label: `Summaries in ${aiLangName(s.lang)}`, value: 'lang', icon: 'translate' },
-      ] });
-    if (!v) break;
-    const set = { on: s.on, note: s.note, lang: s.lang, after: s.after || 15 };
-    if (v === 'toggle') set.on = !s.on;
-    if (v === 'note') { const n = await popup({ icon: 'pencil', title: 'Note for callers', text: 'What may your assistant tell people? E.g. “In class till 5. For urgent things, text me.” Leave empty to share nothing.', ok: 'Save', input: { value: s.note, placeholder: 'Optional', maxLength: 600 } }); if (n === null) continue; set.note = n; }
-    if (v === 'lang') { const l = await aiPickLang('Summaries in', s.lang); if (!l) continue; set.lang = l; }
-    if (v === 'after') {
-      const a = await popup({ icon: 'hourglass', title: 'Answer calls after', text: 'How long a 1:1 call rings before your assistant picks up. While it talks, you can watch live and take the call.', ok: '', cancel: 'Cancel',
-        choices: [5, 10, 15, 20, 30, 45, 60].map(n => ({ value: String(n), label: `${n} seconds`, icon: n === set.after ? 'check' : null, cls: n === set.after ? 'primary' : '' })) });
-      if (!a) continue; set.after = +a;
-    }
-    try { const r = await api('ai/settings', { room: 'general', set }); aiMine = { ...r.settings, available: r.available, langs: r.langs }; toast(v === 'toggle' ? (set.on ? 'Your AI assistant will answer calls you miss' : 'AI assistant off') : 'Saved'); } catch (e) { toast(e.message); }
+  const save = async (patch, rollback) => {
+    const set = { on: aiMine.on, note: aiMine.note, lang: aiMine.lang, after: aiMine.after || 15, ...patch };
+    Object.assign(aiMine, patch); paint();
+    try { const r = await api('ai/settings', { room: 'general', set }); aiMine = { ...r.settings, available: r.available, langs: r.langs }; paint(); renderSettings(); }
+    catch (e) { Object.assign(aiMine, rollback); paint(); toast(e.message); }
+  };
+  const hero = el('div', 'ai-set-hero'); hero.append(icoEl('bot', 'ai-set-ico'), el('p', 'muted', 'When you miss a 1:1 call, your assistant picks up, says it’s your AI assistant and takes a message in the caller’s language. You can watch live, send it a note or take the call.'));
+  // the switch
+  const sw = el('button', 'set-switch-row'); sw.type = 'button'; sw.setAttribute('role', 'switch');
+  const swText = el('div', 's-meta'), swTitle = el('b', null, 'Answer calls I miss'), swSub = el('small');
+  swText.append(swTitle, swSub);
+  const knob = el('span', 'switch'); knob.append(el('i')); knob.setAttribute('aria-hidden', 'true');
+  sw.append(swText, knob);
+  sw.onclick = () => save({ on: !aiMine.on }, { on: aiMine.on });
+  // options
+  const opts = el('div', 'ai-set-opts');
+  const afterBox = el('div', 'ai-set-block'); afterBox.append(el('b', null, 'Pick up after'));
+  const chips = el('div', 'seg'); chips.setAttribute('role', 'radiogroup'); chips.setAttribute('aria-label', 'Pick up after');
+  for (const n of [5, 10, 15, 20, 30, 45, 60]) { const c = el('button', 'seg-btn', `${n} s`); c.type = 'button'; c.dataset.n = n; c.setAttribute('role', 'radio'); c.onclick = () => save({ after: n }, { after: aiMine.after }); chips.append(c); }
+  afterBox.append(chips, el('small', 'muted', 'How long a call rings before your assistant answers'));
+  const row = (icon, title, fn) => { const b = el('button', 'set-row'); b.type = 'button'; const m = el('div', 's-meta'); m.append(el('b', null, title), el('small')); b.append(icoEl(icon, 's-ico'), m, el('span', 'chev', '›')); b.onclick = fn; return b; };
+  const noteRow = row('pencil', 'Note for callers', async () => {
+    const n = await popup({ icon: 'pencil', title: 'Note for callers', text: 'What may your assistant tell people? E.g. “In class till 5. For urgent things, text me.” Leave empty to share nothing.', ok: 'Save', input: { value: aiMine.note, placeholder: 'Optional', maxLength: 600 } });
+    if (n !== null) save({ note: n }, { note: aiMine.note });
+  });
+  const langRow = row('translate', 'Summary language', async () => { const l = await aiPickLang('Summaries in', aiMine.lang); if (l) save({ lang: l }, { lang: aiMine.lang }); });
+  opts.append(afterBox, noteRow, langRow);
+  const foot = el('small', 'muted ai-set-foot', aiMine.available ? 'Free AI · it always tells callers it’s an AI, never pretends to be you.' : 'AI isn’t available on this server right now.');
+  inner.append(hero, sw, opts, foot);
+  function paint() {
+    const on = !!aiMine.on;
+    sw.setAttribute('aria-checked', String(on)); knob.classList.toggle('on', on);
+    swSub.textContent = on ? `On — picks up after ${aiMine.after || 15} s` : 'Off — missed calls just ring out';
+    opts.classList.toggle('off', !on); opts.inert = !on;
+    chips.querySelectorAll('.seg-btn').forEach(c => { const sel = +c.dataset.n === (aiMine.after || 15); c.classList.toggle('on', sel); c.setAttribute('aria-checked', String(sel)); });
+    noteRow.querySelector('small').textContent = aiMine.note || 'None — tap to add';
+    langRow.querySelector('small').textContent = aiLangName(aiMine.lang);
   }
-  renderSettings();
+  paint();
 }
 // does the other person in this 1:1 chat have an assistant? (cached a minute)
 const aiAsCache = new Map();

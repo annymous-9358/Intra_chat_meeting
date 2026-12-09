@@ -13,11 +13,13 @@ run(async browser => {
 
   // Bob turns on his assistant in Settings (real server)
   await B.evaluate(() => setTab('settings')); await B.waitForSelector('#settingsBody .set-row:has-text("AI call assistant")');
-  await B.click('#settingsBody .set-row:has-text("AI call assistant")'); await B.waitForSelector('#modal[open] #modalChoices button:has-text("Turn on")');
-  await B.click('#modalChoices button:has-text("Turn on")'); await B.waitForTimeout(600);
-  await B.click('#modalChoices button:has-text("Summaries in")'); await B.waitForSelector('#modalChoices button:has-text("Hindi")');
-  await B.click('#modalChoices button:has-text("Hindi")'); await B.waitForTimeout(600);
-  await B.click('#modalCancel'); await B.waitForTimeout(300);
+  await B.click('#settingsBody .set-row:has-text("AI call assistant")'); await B.waitForSelector('#aiSettingsSheet[open] .set-switch-row[aria-checked="false"]');
+  expect(await B.locator('#aiSettingsSheet .ai-set-opts.off').count() === 1, 'while it’s off, the switch says Off and the options are dimmed');
+  await B.click('#aiSettingsSheet .set-switch-row'); await B.waitForSelector('#aiSettingsSheet .set-switch-row[aria-checked="true"]'); await B.waitForTimeout(400);
+  await B.click('#aiSettingsSheet .set-row:has-text("Summary language")'); await B.waitForSelector('#modalChoices button:has-text("Hindi")');
+  await B.click('#modalChoices button:has-text("Hindi")'); await B.waitForTimeout(700);
+  expect((await B.locator('#aiSettingsSheet .set-row:has-text("Summary language")').innerText()).includes('Hindi'), 'the panel shows the new language at once');
+  await B.click('#aiSettingsSheet .sheet-head .icon-btn'); await B.waitForTimeout(400);
   const st = await B.evaluate(() => api('ai/settings', { room: 'general' }).then(r => r.settings));
   expect(st.on === true && st.lang === 'hi', 'Bob turns on his AI call assistant with Hindi summaries');
   expect(/On — answers after 15 s · summaries in Hindi/.test(await B.locator('#settingsBody').innerText()), 'Settings shows it’s on');
@@ -74,9 +76,9 @@ run(async browser => {
   expect(/kal milte hain/.test(await msg.locator('.msg-trans').innerText()), 'messages translate from their menu');
 
   // Bob picks how soon his assistant answers
-  await B.click('#settingsBody .set-row:has-text("AI call assistant")'); await B.waitForSelector('#modalChoices button:has-text("Answers after")');
-  await B.click('#modalChoices button:has-text("Answers after")'); await B.waitForSelector('#modalChoices button:has-text("5 seconds")');
-  await B.click('#modalChoices button:has-text("5 seconds")'); await B.waitForTimeout(600); await B.click('#modalCancel'); await B.waitForTimeout(300);
+  await B.click('#settingsBody .set-row:has-text("AI call assistant")'); await B.waitForSelector('#aiSettingsSheet[open] .seg-btn');
+  await B.click('#aiSettingsSheet .seg-btn:has-text("5 s")'); await B.waitForTimeout(700);
+  await B.click('#aiSettingsSheet .sheet-head .icon-btn'); await B.waitForTimeout(400);
   expect((await B.evaluate(() => api('ai/settings', { room: 'general' }).then(r => r.settings.after))) === 5 && /answers after 5 s/.test(await B.locator('#settingsBody').innerText()), 'Bob sets his assistant to answer after 5 seconds');
 
   // Bob watches the call live (as his chat's poll shows it) and can take it
