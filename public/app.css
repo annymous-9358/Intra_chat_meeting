@@ -2239,3 +2239,5 @@ dialog.ai-live .ai-line.typing { opacity: .6; }
 /* Show the camera's whole picture (what you see is what you get — no crop that looks zoomed); round notes stay filled */
 .cam-live { object-fit: contain; }
 .cam[data-mode="note"] .cam-live { object-fit: cover; }
+.cam-top-r { display: flex; align-items: center; gap: 10px; }
+.cam-hd { height: 36px; padding: 0 14px; border-radius: 999px; border: 1.5px solid rgba(255, 255, 255, .85); background: rgba(0, 0, 0, .25); color: #fff; font-size: 13px; letter-spacing: .04em; cursor: pointer; }

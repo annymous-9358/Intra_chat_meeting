@@ -5174,7 +5174,10 @@ async function openCamera(startMode = 'photo') {
   const btn = (cls, html, label) => { const b = el('button', cls); b.type = 'button'; b.innerHTML = html; b.setAttribute('aria-label', label); b.title = label; return b; };
   const closeB = btn('cam-ic', svgFor('x'), 'Close'), flashB = btn('cam-ic', ICON_BOLT_OFF, 'Flash off');
   const pill = el('span', 'cam-time hidden', '0:00');
-  top.append(closeB, pill, flashB);
+  // HD (Android app): the phone's own camera app — its Night mode, Portrait, beauty, HDR — then back to this preview
+  const hdB = btn('cam-hd', '<b>HD</b>', 'Phone camera (Night mode, Portrait…)');
+  const right = el('div', 'cam-top-r'); if (isNativeApp()) right.append(hdB); right.append(flashB);
+  top.append(closeB, pill, right);
   const bottom = el('div', 'cam-bottom');
   const modes = el('div', 'cam-modes'); const mN = el('button', 'cam-mode', 'Video note'), mV = el('button', 'cam-mode', 'Video'), mP = el('button', 'cam-mode', 'Photo'); mN.type = mV.type = mP.type = 'button'; modes.append(mN, mV, mP);
   const row = el('div', 'cam-row');
@@ -5188,6 +5191,7 @@ async function openCamera(startMode = 'photo') {
   const paintMode = () => {
     mN.classList.toggle('on', mode === 'note'); mV.classList.toggle('on', mode === 'video'); mP.classList.toggle('on', mode === 'photo'); o.dataset.mode = mode;
     shutter.setAttribute('aria-label', mode === 'photo' ? 'Take photo' : mode === 'note' ? 'Record a video note' : 'Record video');
+    hdB.classList.toggle('hidden', mode === 'note');                              // the phone's camera can't do round notes
     hint.textContent = mode === 'photo' ? 'Tap for photo' : mode === 'note' ? 'Tap to record a round video note' : 'Tap to record · up to a minute';
   };
   // flash: the torch on the back camera; on the front camera a ring light around the screen (and a white flash for photos)
@@ -5264,8 +5268,23 @@ async function openCamera(startMode = 'photo') {
   flashB.onclick = () => { flash = !flash; paintFlash(); if (flash && !front && !camCanTorch(stream)) toast('This camera has no torch'); };
   closeB.onclick = () => close();
   galB.onclick = () => pick.click();
-  pick.onchange = async () => {
-    const f = pick.files[0]; pick.value = ''; if (!f) return;
+  pick.onchange = () => { const f = pick.files[0]; pick.value = ''; if (f) useFile(f); };
+  hdB.onclick = async () => {
+    if (rec?.state === 'recording') return;
+    const video = mode === 'video';
+    stream?.getTracks().forEach(t => t.stop()); stream = null; o.classList.remove('ready');      // free the camera for the phone's app
+    let r;
+    try { r = await window.Capacitor.nativePromise('PhoneCamera', 'capture', { video, front }); }
+    catch (e) { toast(e.code === 'NO_CAMERA_APP' ? 'No camera app found on this phone' : /permission/i.test(e.message) ? 'Allow the camera for Intra Chat' : e.message); if (!closed) start(); return; }
+    if (closed) return;
+    if (r.cancelled) return start();
+    try {
+      const blob = await (await fetch(window.Capacitor.convertFileSrc(r.path))).blob();
+      await useFile(new File([blob], r.path.split('/').pop(), { type: r.mime }));
+    } catch { toast('Couldn’t read that photo'); }
+    start();                                                                                   // ready again behind the preview
+  };
+  async function useFile(f) {
     if (f.type.startsWith('video/')) {
       if (f.size > 32 * 1024 * 1024) return toast('That video is too large (max 32 MB)');
       const meta = await new Promise(res => { const v = document.createElement('video'); v.preload = 'metadata'; v.onloadedmetadata = () => res({ w: v.videoWidth, h: v.videoHeight, dur: v.duration }); v.onerror = () => res({}); v.src = URL.createObjectURL(f); });
@@ -5277,7 +5296,7 @@ async function openCamera(startMode = 'photo') {
       if (!meta.w) return toast('That doesn’t look like an image');
       preview({ blob: up, kind: 'photo', ...meta, fromGallery: true });
     } else toast('Pick a photo or a video');
-  };
+  }
   // preview: caption, view once, send (or back to the camera)
   function preview(item) {
     const pv = el('div', 'cam-preview'); const url = URL.createObjectURL(item.blob);

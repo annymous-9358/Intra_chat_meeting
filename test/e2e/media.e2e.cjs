@@ -104,4 +104,21 @@ run(async browser => {
   await A.click('#mmActions button:has-text("Delete for everyone")'); await A.waitForSelector('#modal[open]'); await A.click('#modalOk'); await A.waitForTimeout(800);
   const del = A.locator(`.msg[data-key="${vkey}"]`);
   expect(await del.evaluate(e => e.classList.contains('deleted')) && await del.locator('.vnote, video').count() === 0, 'deleting a video message removes the video too');
+
+  // HD (Android app only): the phone's own camera app, then back to our preview
+  await A.click('#vnoteBtn'); await A.waitForSelector('.cam.ready');
+  expect(await A.locator('.cam-hd').count() === 0, 'in a browser there’s no HD button (only the Android app has it)');
+  await A.click('.cam [aria-label="Close"]'); await A.waitForTimeout(300);
+  await A.evaluate(async () => {
+    const c = document.createElement('canvas'); c.width = 1200; c.height = 1600; c.getContext('2d').fillRect(0, 0, 1200, 1600);
+    const dataUrl = c.toDataURL('image/jpeg', 0.9); window.__hdCalls = [];
+    window.Capacitor = { isNativePlatform: () => true, getPlatform: () => 'android', convertFileSrc: () => dataUrl,
+      nativePromise: async (plugin, method, args) => { if (plugin === 'PhoneCamera') { window.__hdCalls.push(args); return { path: '/cache/camera/cap-1.jpg', mime: 'image/jpeg', size: 1 }; } return {}; } };
+  });
+  await A.click('#vnoteBtn'); await A.waitForSelector('.cam.ready');
+  expect(await A.isVisible('.cam-hd'), 'in the Android app the camera has an HD button');
+  await A.click('.cam-hd'); await A.waitForSelector('.cam-preview img', { timeout: 10000 });
+  expect((await A.evaluate(() => window.__hdCalls))[0]?.video === false, 'HD opens the phone’s camera for a photo, and its photo comes back to the preview');
+  await A.click('.cam-preview .cam-ic'); await A.click('.cam [aria-label="Close"]');
+  await A.evaluate(() => { delete window.Capacitor; });
 });
