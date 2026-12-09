@@ -24,3 +24,11 @@ ok(s === 200 && d.message.video.w === 720 && d.message.video.dur === 9.9 && d.me
 [s, d] = await call('send', { room: dm.room, video: { url, w: 720, h: 1280, dur: 5 }, once: true }, A); ok(s === 200 && d.message.once.kind === 'video' && !d.message.video, 'videos can be view once');
 await call('send', { room: dm.room, gif: { url, w: 600, h: 400 } }, A);
 [, d] = await call('poll', { room: dm.room }, B); ok(d.rooms.find(r => r.room === dm.room)?.last?.text === 'Photo', 'a photo shows as “Photo” in the chat list');
+// deleting a video message removes it (and its file) for everyone
+{
+  const k = (await call('send', { room: dm.room, vnote: { url, dur: 3 } }, A))[1].message.key;
+  const [sd] = await call('delete', { room: dm.room, key: k }, A);
+  const [, pd] = await call('poll', { room: dm.room }, B);
+  const got = pd.messages.find(x => x.key === k);
+  ok(sd === 200 && got?.deleted && !got.vnote && pd.edits?.[k]?.deleted, 'a deleted video message keeps no video (for the sender and the other person)');
+}

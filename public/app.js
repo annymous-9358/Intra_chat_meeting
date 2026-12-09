@@ -880,7 +880,7 @@ function render(m, isPending) {
     q.onclick = e => { e.stopPropagation(); m.replyTo.story ? openStoryById(m.replyTo.uid, String(m.replyTo.key).slice(6)) : jumpTo(m.replyTo.key); };
     el.append(q);
   }
-  if (m.gif) {
+  if (m.gif && !m.deleted) {
     const img = document.createElement('img');
     img.className = 'gif'; img.src = m.localUrl || m.gif.url; img.alt = m.gif.title || 'GIF'; img.loading = 'lazy';
     if (m.gif.w && m.gif.h) { img.width = m.gif.w; img.height = m.gif.h; }
@@ -890,12 +890,12 @@ function render(m, isPending) {
     if (!m.text && !m.audio && !m.replyTo && !m.fwd) el.classList.add('photo-only');      // edge to edge, time on the picture
     else if (!m.replyTo && !m.fwd) el.classList.add('photo-top');                        // picture flush at the top, caption below
   }
-  if (m.vnote) { el.append(vnoteEl(m)); el.classList.add('vnote-msg'); }
-  if (m.video) {                     // a video from the camera / gallery: a still with play + length; tap plays full screen
+  if (m.vnote && !m.deleted) { el.append(vnoteEl(m)); el.classList.add('vnote-msg'); }
+  if (m.video && !m.deleted) {       // a video from the camera / gallery: a still with play + length; tap plays full screen
     el.append(videoBubble(m));
     if (!m.text && !m.replyTo && !m.fwd) el.classList.add('photo-only'); else if (!m.replyTo && !m.fwd) el.classList.add('photo-top');
   }
-  if (m.once) { el.classList.add('once-msg'); el.append(onceEl(m, mine)); }
+  if (m.once && !m.deleted) { el.classList.add('once-msg'); el.append(onceEl(m, mine)); }
   if (m.audio) {
     el.append(voicePlayer(m.audio, m.localUrl));
     if (!mine && !isPending) {          // 🎙 hold here to answer with a voice message that quotes this one
@@ -1795,11 +1795,12 @@ function applyEdit(key) {
   if (el.classList.contains('ai-card')) { if (e.rsvp) paintRequests(el); return; }
   if (el.classList.contains('once-msg') && e.opened) { el.querySelector('.once')?.replaceWith(onceEl(el._msg, isMine(el._msg))); return; }
   if (e.deleted && !el.classList.contains('deleted')) {
-    el.classList.add('deleted'); el.classList.remove('media-only');
-    el.querySelectorAll('.gif, .voice, .body, .quote').forEach(n => n.remove());
+    el.classList.add('deleted'); el.classList.remove('media-only', 'photo-only', 'photo-top', 'vnote-msg', 'once-msg');
+    el.querySelectorAll('video').forEach(v => { try { v.pause(); v.removeAttribute('src'); v.load(); } catch {} });
+    el.querySelectorAll('.gif, .voice, .body, .quote, .vnote, .vid, .once, .reacts').forEach(n => n.remove());
     const body = document.createElement('span'); body.className = 'body'; body.append(icoEl('ban'), 'This message was deleted');
     el.insertBefore(body, el.querySelector('.foot'));
-    if (el._msg) el._msg = { ...el._msg, deleted: true, text: '', gif: null, audio: null };
+    if (el._msg) el._msg = { ...el._msg, deleted: true, text: '', gif: null, audio: null, vnote: null, video: null, once: null };
   }
   if (!e.deleted && typeof e.text === 'string' && el._msg && (el._msg.text !== e.text || !el.querySelector('.edited'))) {
     el._msg = { ...el._msg, text: e.text, edited: e.edited, mentions: e.mentions };

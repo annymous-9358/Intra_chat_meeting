@@ -97,4 +97,11 @@ run(async browser => {
   expect(await B.locator('.vnote.playing').count() === 1, 'Sejal taps a round video to play it');
   await B.locator('.msg .vid').first().click(); await B.waitForSelector('.vid-viewer video');
   expect(true, 'and a video opens full screen');
+
+  // deleting a round video removes it from the screen (it used to stay, under "This message was deleted")
+  const vm = A.locator('.msg.vnote-msg[data-key]').last(); const vkey = await vm.getAttribute('data-key');
+  await vm.dispatchEvent('contextmenu'); await A.waitForSelector('#msgMenu:not(.hidden)');
+  await A.click('#mmActions button:has-text("Delete for everyone")'); await A.waitForSelector('#modal[open]'); await A.click('#modalOk'); await A.waitForTimeout(800);
+  const del = A.locator(`.msg[data-key="${vkey}"]`);
+  expect(await del.evaluate(e => e.classList.contains('deleted')) && await del.locator('.vnote, video').count() === 0, 'deleting a video message removes the video too');
 });
