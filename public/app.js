@@ -571,9 +571,9 @@ for (const c of document.querySelectorAll('#filterChips .chip-btn')) c.onclick =
 // Unread count for a chat: the server's count when we have it, else a dot (true) from the newest message
 // "📻 Walkie-talkie" / "Voice message" etc. → [icon, text] (old previews were stored with an emoji in front)
 function mediaKind(t) {
-  const m = String(t).match(/^(?:(?:🚫|📻|🎤|🎞️|🎞)\s*)?(Message deleted|Walkie-talkie(?: message)?|Voice message|GIF)$/u);
+  const m = String(t).match(/^(?:(?:🚫|📻|🎤|🎞️|🎞)\s*)?(Message deleted|Walkie-talkie(?: message)?|Voice message|Video message|GIF)$/u);
   if (!m) return null;
-  return [{ 'Message deleted': 'ban', 'GIF': 'gif', 'Voice message': 'mic' }[m[1]] || 'radio', m[1]];
+  return [{ 'Message deleted': 'ban', 'GIF': 'gif', 'Voice message': 'mic', 'Video message': 'video' }[m[1]] || 'radio', m[1]];
 }
 function unreadCount(r) {
   if (r.room === current || !r.last?.key || isMine(r.last)) return 0;
@@ -813,7 +813,10 @@ function render(m, isPending) {
     img.onclick = () => viewPhoto(img.src);
     img.onload = () => { if (nearBottom(600)) scrollDown(true); };
     el.append(img);
+    if (!m.text && !m.audio && !m.replyTo && !m.fwd) el.classList.add('photo-only');      // edge to edge, time on the picture
+    else if (!m.replyTo && !m.fwd) el.classList.add('photo-top');                        // picture flush at the top, caption below
   }
+  if (m.vnote) { el.append(vnoteEl(m)); el.classList.add('vnote-msg'); }
   if (m.audio) {
     el.append(voicePlayer(m.audio, m.localUrl));
     if (!mine && !isPending) {          // 🎙 hold here to answer with a voice message that quotes this one
@@ -996,7 +999,7 @@ function addSwipe(el, icon) {
 const text = $('text');
 const drafts = {};
 function autosize() { text.style.height = 'auto'; text.style.height = Math.min(text.scrollHeight, 140) + 'px'; }
-function syncButtons() { const has = text.value.trim().length > 0; $('sendBtn').classList.toggle('hidden', !has); $('micBtn').classList.toggle('hidden', has); }
+function syncButtons() { const has = text.value.trim().length > 0; $('sendBtn').classList.toggle('hidden', !has); $('micBtn').classList.toggle('hidden', has); $('vnoteBtn')?.classList.toggle('hidden', has); }
 text.addEventListener('input', () => {
   autosize(); syncButtons(); if (current) drafts[current] = text.value;
   if (Date.now() - lastTyping < 2000 || !current || !text.value) return;
@@ -5024,6 +5027,93 @@ async function funReplay(sid) {
   funKick();
 }
 
+/* ---------------- Video messages: round clips (up to a minute) recorded in the app ---------------- */
+// the round bubble: tap to play with sound, tap again to pause; a ring shows progress
+function vnoteEl(m) {
+  const box = el('div', 'vnote'); box.setAttribute('role', 'button'); box.setAttribute('aria-label', `Video message, ${Math.round(m.vnote.dur || 0)} seconds`);
+  const v = document.createElement('video'); v.src = (m.localUrl || m.vnote.url) + '#t=0.1'; v.playsInline = true; v.preload = 'metadata'; v.muted = true;
+  const ring = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); ring.setAttribute('viewBox', '0 0 100 100'); ring.classList.add('vnote-ring');
+  ring.innerHTML = '<circle cx="50" cy="50" r="48" pathLength="100"/>';
+  const play = el('span', 'vnote-play'); play.innerHTML = svgFor('play');
+  const dur = el('span', 'vnote-dur', fmtDur(m.vnote.dur || 0));
+  box.append(v, ring, play, dur);
+  const c = ring.querySelector('circle');
+  v.ontimeupdate = () => { const d = v.duration && isFinite(v.duration) ? v.duration : m.vnote.dur || 1; c.style.strokeDashoffset = String(100 - Math.min(100, v.currentTime / d * 100)); dur.textContent = fmtDur(Math.max(0, d - v.currentTime)); };
+  v.onended = () => { box.classList.remove('playing'); v.currentTime = 0; c.style.strokeDashoffset = '100'; dur.textContent = fmtDur(m.vnote.dur || 0); };
+  box.onclick = e => {
+    e.stopPropagation();
+    if (privacyOn() && !box.closest('.msg')?.classList.contains('peek')) { const mm = box.closest('.msg'); mm?.classList.add('peek'); clearTimeout(mm?._peekT); if (mm) mm._peekT = setTimeout(() => mm.classList.remove('peek'), 5000); return; }   // privacy: first tap reveals
+    if (!v.paused) { v.pause(); box.classList.remove('playing'); return; }
+    document.querySelectorAll('.vnote.playing video').forEach(o => { o.pause(); o.closest('.vnote').classList.remove('playing'); });
+    v.muted = false; v.play().then(() => box.classList.add('playing')).catch(() => toast('Couldn’t play it'));
+  };
+  return box;
+}
+// the recorder: a round live preview from the front camera, record up to 60 s, then send or retake
+async function recordVnote() {
+  if (!current) return;
+  if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) return toast('Video messages aren’t supported here');
+  const room = current;
+  let stream, rec = null, chunks = [], blob = null, t0 = 0, timer = 0, front = true, url = null;
+  const o = el('div', 'vnote-rec'); o.setAttribute('role', 'dialog'); o.setAttribute('aria-label', 'Record a video message');
+  const view = el('div', 'vnote-view'); const live = document.createElement('video'); live.playsInline = true; live.muted = true; live.autoplay = true; live.className = 'mirror';
+  const ring = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); ring.setAttribute('viewBox', '0 0 100 100'); ring.classList.add('vnote-ring', 'rec'); ring.innerHTML = '<circle cx="50" cy="50" r="48" pathLength="100"/>';
+  view.append(live, ring);
+  const status = el('div', 'vnote-status', 'Tap the button to record · up to 60 s');
+  const ctl = el('div', 'vnote-ctl');
+  const btn = (cls, icon, label) => { const b = el('button', 'vnote-b ' + cls); b.type = 'button'; b.innerHTML = svgFor(icon); b.setAttribute('aria-label', label); b.title = label; return b; };
+  const close = btn('x', 'x', 'Cancel'), flip = btn('flip', 'flip', 'Switch camera'), recB = btn('rec', 'video', 'Record'), redo = btn('redo hidden', 'flip', 'Record again'), send = btn('send hidden', 'send', 'Send');
+  redo.innerHTML = svgFor('x'); redo.setAttribute('aria-label', 'Discard and record again');
+  ctl.append(close, flip, redo, recB, send);
+  o.append(view, status, ctl); document.body.append(o);
+  const layer = pushLayer(() => finish());
+  const c = ring.querySelector('circle');
+  const start = async () => {
+    stream?.getTracks().forEach(t => t.stop());
+    try { stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: front ? 'user' : 'environment', width: { ideal: 480 }, height: { ideal: 480 }, aspectRatio: 1 }, audio: { echoCancellation: true, noiseSuppression: true } }); }
+    catch { toast('Allow the camera and microphone for Intra Chat'); return finish(); }
+    live.srcObject = stream; live.classList.toggle('mirror', front); live.play().catch(() => {});
+  };
+  function finish() { clearInterval(timer); try { rec?.state === 'recording' && rec.stop(); } catch {} stream?.getTracks().forEach(t => t.stop()); if (url) URL.revokeObjectURL(url); o.remove(); if (layer) dropLayer(layer); }
+  const stopRec = () => { if (rec?.state === 'recording') rec.stop(); };
+  recB.onclick = () => {
+    if (rec?.state === 'recording') return stopRec();
+    const mime = ['video/webm;codecs=vp8,opus', 'video/webm', 'video/mp4'].find(t => MediaRecorder.isTypeSupported?.(t)) || '';
+    chunks = []; rec = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: 900_000, audioBitsPerSecond: 48_000 } : undefined);
+    rec.ondataavailable = e => e.data.size && chunks.push(e.data);
+    rec.onstop = () => {
+      clearInterval(timer); o.classList.remove('recording');
+      const secs = Math.max(1, Math.round((Date.now() - t0) / 100) / 10);
+      blob = new Blob(chunks, { type: rec.mimeType || mime || 'video/webm' }); blob.secs = secs;
+      url = URL.createObjectURL(blob); live.srcObject = null; live.src = url; live.muted = false; live.loop = true; live.classList.toggle('mirror', front); live.play().catch(() => {});
+      status.textContent = `${fmtDur(secs)} · send it, or record again`;
+      recB.classList.add('hidden'); flip.classList.add('hidden'); redo.classList.remove('hidden'); send.classList.remove('hidden');
+    };
+    rec.start(250); t0 = Date.now(); o.classList.add('recording'); recB.innerHTML = svgFor('stop'); recB.setAttribute('aria-label', 'Stop');
+    timer = setInterval(() => { const s = (Date.now() - t0) / 1000; c.style.strokeDashoffset = String(100 - Math.min(100, s / 60 * 100)); status.textContent = `Recording… ${fmtDur(s)} · tap to stop`; if (s >= 60) stopRec(); }, 200);
+  };
+  flip.onclick = () => { front = !front; start(); };
+  redo.onclick = () => { blob = null; if (url) URL.revokeObjectURL(url); url = null; live.src = ''; live.loop = false; live.muted = true; c.style.strokeDashoffset = '100';
+    recB.innerHTML = svgFor('video'); recB.setAttribute('aria-label', 'Record'); recB.classList.remove('hidden'); flip.classList.remove('hidden'); redo.classList.add('hidden'); send.classList.add('hidden');
+    status.textContent = 'Tap the button to record · up to 60 s'; start(); };
+  close.onclick = () => finish();
+  send.onclick = async () => {
+    if (!blob) return;
+    send.disabled = true; status.textContent = 'Sending…';
+    try {
+      const u = await upload(new File([blob], 'video-message.' + (blob.type.includes('mp4') ? 'mp4' : 'webm'), { type: blob.type.split(';')[0] }), 'video', room);
+      await api('send', { room, vnote: { url: u, dur: blob.secs } });
+      finish(); if (room === current) repoll?.();
+    } catch (e) { toast(e.message); send.disabled = false; status.textContent = 'Couldn’t send — try again'; }
+  };
+  await start();
+}
+{
+  // the camera button in the message box (hidden while you type, like the mic)
+  const b = document.createElement('button'); b.type = 'button'; b.className = 'icon-btn in-btn'; b.id = 'vnoteBtn'; b.setAttribute('aria-label', 'Record a video message'); b.title = 'Video message';
+  b.innerHTML = svgFor('camera'); b.onclick = recordVnote; $('gifBtn').after(b);
+}
+
 /* ---------------- Calls: voice / video over LiveKit (1:1 and groups); games join the chat's voice quietly ---------------- */
 const callS = { lk: null, room: null, id: null, video: false, game: false, mic: true, cam: false, front: true, ping: 0, timer: 0, at: 0, o: null, mini: null, minimized: false, info: null };
 const inCall = () => !!callS.lk;
@@ -5806,14 +5896,21 @@ function showAppLock() {
 
 // Privacy mode: blur message text, photos and previews; tap a message to read it for a few seconds
 const privacyOn = () => store.get('ic-privacy') === '1';
-function applyPrivacy() { document.documentElement.toggleAttribute('data-privacy', privacyOn()); const b = $('privacyBtn'); if (b) { b.innerHTML = svgFor(privacyOn() ? 'eyeOff' : 'eye'); b.classList.toggle('on', privacyOn()); b.title = privacyOn() ? 'Privacy mode is on (tap to turn off)' : 'Privacy mode'; } }
+function applyPrivacy() {
+  document.documentElement.toggleAttribute('data-privacy', privacyOn());
+  for (const b of document.querySelectorAll('.privacy-btn')) { b.innerHTML = svgFor(privacyOn() ? 'eyeOff' : 'eye'); b.classList.toggle('on', privacyOn()); b.setAttribute('aria-pressed', String(privacyOn())); b.title = privacyOn() ? 'Privacy mode is on (tap to turn off)' : 'Privacy mode'; }
+}
 function togglePrivacy() {
   store.set('ic-privacy', privacyOn() ? '0' : '1'); applyPrivacy(); renderSettings();
   toast(privacyOn() ? 'Privacy mode on — tap a message to read it' : 'Privacy mode off');
 }
 {
   // eye button in the chat header
-  // (privacy mode lives in the chat's ⋮ menu and in Settings — the header keeps only call, walkie-talkie and the menu)
+  // one-tap privacy: an eye in the chat header and in the chat list header (also in the chat menu and Settings)
+  const b = document.createElement('button'); b.className = 'icon-btn privacy-btn'; b.id = 'privacyBtn'; b.type = 'button'; b.setAttribute('aria-label', 'Privacy mode');
+  b.onclick = togglePrivacy; $('walkieBtn').before(b);
+  const lb = document.createElement('button'); lb.className = 'icon-btn privacy-btn'; lb.id = 'listPrivacyBtn'; lb.type = 'button'; lb.setAttribute('aria-label', 'Privacy mode');
+  lb.onclick = togglePrivacy; $('listMenuBtn').before(lb);
   // tap to peek at one message (re-blurs after 5 s)
   $('messages').addEventListener('click', e => {
     if (!privacyOn()) return;

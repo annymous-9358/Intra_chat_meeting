@@ -1,5 +1,5 @@
 // Chat list header and stories: your avatar up top (your story + profile), friends' stories in a row only when there are
-// any, and a ring on their avatar in the chat list. The chat header keeps call, walkie-talkie and the menu (privacy is in it).
+// any, and a ring on their avatar in the chat list. Privacy mode is one tap away in both headers (and in the chat menu).
 const { URL, expect, phone, signup, run } = require('./helpers.cjs');
 run(async browser => {
   const A = await phone(browser), C = await phone(browser);
@@ -11,6 +11,7 @@ run(async browser => {
   await A.goto(URL + '/?r=1'); await A.waitForSelector('#meStoryBtn'); await A.waitForTimeout(1500);
   expect(await A.locator('#storyBar.hidden').count() === 1, 'no story row while no friend has a story');
   expect(await A.locator('#meStoryBtn .story-plus').count() === 1 && !(await A.isVisible('#meName')), 'your avatar (with +) replaces the “name · @username” line');
+  expect(await A.isVisible('#listPrivacyBtn'), 'the chat list header has the privacy eye');
   await C.evaluate(() => api('story/post', { room: 'general', type: 'text', text: 'Beach day' }));
   await A.evaluate(() => loadStories()); await A.waitForTimeout(500);
   expect(await A.locator('#storyBar:not(.hidden) .story-item').count() === 1 && (await A.locator('#storyBar .story-item').innerText()).includes('Bebeast'), 'a friend’s story shows the row, with only friends in it');
@@ -23,7 +24,10 @@ run(async browser => {
   await A.click('#modalCancel'); await A.waitForTimeout(300);
   // chat header
   await A.goto(URL + '/#/g/' + dm); await A.waitForSelector('#text'); await A.waitForTimeout(800);
-  expect(await A.locator('#privacyBtn').count() === 0, 'the chat header has no privacy eye (fewer icons)');
+  expect(await A.isVisible('#privacyBtn'), 'the chat header has the one-tap privacy eye');
+  await A.click('#privacyBtn'); await A.waitForTimeout(200);
+  expect(await A.evaluate(() => document.documentElement.hasAttribute('data-privacy') && $('listPrivacyBtn').classList.contains('on')), 'one tap turns privacy mode on (the chat list’s eye shows it too)');
+  await A.click('#privacyBtn'); await A.waitForTimeout(200);
   await A.click('#chatMenuBtn'); await A.waitForTimeout(300);
   expect(/Privacy mode/.test(await A.evaluate(() => document.body.innerText)), 'privacy mode is in the chat menu');
   await A.keyboard.press('Escape'); await A.waitForTimeout(200);

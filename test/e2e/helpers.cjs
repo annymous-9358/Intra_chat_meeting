@@ -34,7 +34,7 @@ async function playChallengeGame(page, id) {
 function run(fn) {
   (async () => {
     require('node:fs').mkdirSync(OUT, { recursive: true });
-    const browser = await chromium.launch();
+    const browser = await chromium.launch({ args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'] });   // a test camera / microphone
     try { await fn(browser); } catch (e) { expect(false, 'error: ' + String(e.message).split('\n')[0] + (process.env.E2E_STACK ? '\n' + e.stack : '')); } finally { await browser.close(); }
   })();
 }
