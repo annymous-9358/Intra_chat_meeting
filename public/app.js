@@ -5138,9 +5138,13 @@ function vnoteEl(m) {
 // slide up to lock and record hands-free).
 const CAM_MAX_S = 60;
 const camMime = () => ['video/webm;codecs=vp8,opus', 'video/webm', 'video/mp4'].find(t => window.MediaRecorder?.isTypeSupported?.(t)) || '';
-async function camStream(front, audio = true, square = false) {
-  const video = square ? { facingMode: front ? 'user' : 'environment', width: { ideal: 480 }, height: { ideal: 480 }, aspectRatio: 1 } : { facingMode: front ? 'user' : 'environment', width: { ideal: 1280 }, height: { ideal: 1920 } };
-  return navigator.mediaDevices.getUserMedia({ video, audio: audio ? { echoCancellation: true, noiseSuppression: true } : false });
+// The camera's own (uncropped) picture: asking for a tall portrait frame or a square makes many phones crop — that's
+// what looked "zoomed in". The app then shows the whole frame, and sets zoom to its widest where the phone allows it.
+async function camStream(front, audio = true, small = false) {
+  const video = { facingMode: front ? 'user' : 'environment', width: { ideal: small ? 960 : 1920 }, height: { ideal: small ? 720 : 1080 } };
+  const stream = await navigator.mediaDevices.getUserMedia({ video, audio: audio ? { echoCancellation: true, noiseSuppression: true } : false });
+  try { const t = stream.getVideoTracks()[0], z = t.getCapabilities?.().zoom; if (z && t.getSettings?.().zoom > z.min) await t.applyConstraints({ advanced: [{ zoom: z.min }] }); } catch {}
+  return stream;
 }
 const camTorch = async (stream, on) => { const t = stream?.getVideoTracks()[0]; try { if (t?.getCapabilities?.().torch) { await t.applyConstraints({ advanced: [{ torch: on }] }); return true; } } catch {} return false; };
 const camCanTorch = stream => !!stream?.getVideoTracks()[0]?.getCapabilities?.().torch;

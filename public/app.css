@@ -2229,9 +2229,13 @@ dialog.ai-live .ai-line.typing { opacity: .6; }
   box-shadow: inset 0 0 0 26px #fff, inset 0 0 60px 40px rgba(255, 250, 235, .95); border-radius: 0; }
 .cam.edge-light .cam-edge { opacity: 1; }
 /* Video note mode: a round viewfinder */
-.cam[data-mode="note"] .cam-live { clip-path: circle(min(41vw, 190px) at 50% 44%); }
+.cam[data-mode="note"] .cam-live { inset: auto; left: 50%; top: 44%; width: min(82vw, 380px); height: min(82vw, 380px); transform: translate(-50%, -50%); border-radius: 50%; }
+.cam[data-mode="note"] .cam-live.mirror { transform: translate(-50%, -50%) scaleX(-1); }
 .cam[data-mode="note"]::before { content: ""; position: absolute; left: 50%; top: 44%; width: min(82vw, 380px); aspect-ratio: 1; transform: translate(-50%, -50%); border-radius: 50%; box-shadow: 0 0 0 3px rgba(255, 255, 255, .55); z-index: 1; pointer-events: none; }
 .cam[data-mode="note"] .cam-shutter i { background: #e5484d; }
 .cam-modes { gap: 4px; }
 .cam-mode { padding: 6px 12px; font-size: 13.5px; }
 .cam-preview.note .cam-media { width: min(80vw, 360px); aspect-ratio: 1; border-radius: 50%; object-fit: cover; }
+/* Show the camera's whole picture (what you see is what you get — no crop that looks zoomed); round notes stay filled */
+.cam-live { object-fit: contain; }
+.cam[data-mode="note"] .cam-live { object-fit: cover; }
