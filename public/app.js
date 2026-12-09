@@ -5144,9 +5144,18 @@ async function camStream(front, audio = true, small = false) {
   const video = { facingMode: front ? 'user' : 'environment', width: { ideal: small ? 960 : 1920 }, height: { ideal: small ? 720 : 1080 } };
   const stream = await navigator.mediaDevices.getUserMedia({ video, audio: audio ? { echoCancellation: true, noiseSuppression: true } : false });
   try { const t = stream.getVideoTracks()[0], z = t.getCapabilities?.().zoom; if (z && t.getSettings?.().zoom > z.min) await t.applyConstraints({ advanced: [{ zoom: z.min }] }); } catch {}
+  try {                                                                     // let the camera keep adjusting to the light
+    const t = stream.getVideoTracks()[0], c = t.getCapabilities?.() || {}, adv = {};
+    if (c.exposureMode?.includes('continuous')) adv.exposureMode = 'continuous';
+    if (c.whiteBalanceMode?.includes('continuous')) adv.whiteBalanceMode = 'continuous';
+    if (c.focusMode?.includes('continuous')) adv.focusMode = 'continuous';
+    if (Object.keys(adv).length) await t.applyConstraints({ advanced: [adv] });
+  } catch {}
   return stream;
 }
 const camTorch = async (stream, on) => { const t = stream?.getVideoTracks()[0]; try { if (t?.getCapabilities?.().torch) { await t.applyConstraints({ advanced: [{ torch: on }] }); return true; } } catch {} return false; };
+// full screen brightness for the selfie ring light (the Android app; browsers can't change it)
+const screenBright = on => { if (isNativeApp()) window.Capacitor.nativePromise('Secure', 'brightness', { level: on ? 1 : -1 }).catch(() => {}); };
 const camCanTorch = stream => !!stream?.getVideoTracks()[0]?.getCapabilities?.().torch;
 const ICON_BOLT = '<svg viewBox="0 0 24 24"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></svg>', ICON_BOLT_OFF = '<svg viewBox="0 0 24 24"><path d="M13 2 9.5 6.7M7.3 9.6 4 14h7l-1 8 4.6-6.1M16.7 12.4 19 10h-5.5M3 3l18 18"/></svg>';
 
@@ -5184,6 +5193,7 @@ async function openCamera(startMode = 'photo') {
   const paintFlash = () => {
     flashB.innerHTML = flash ? ICON_BOLT : ICON_BOLT_OFF; flashB.classList.toggle('on', flash); flashB.setAttribute('aria-label', flash ? 'Flash on' : 'Flash off'); flashB.title = flashB.getAttribute('aria-label');
     o.classList.toggle('edge-light', flash && front);
+    screenBright(flash && front);                     // the ring light at full screen brightness (Android app)
   };
   async function start() {
     stream?.getTracks().forEach(t => t.stop());
@@ -5194,22 +5204,43 @@ async function openCamera(startMode = 'photo') {
   function close(fromBack) {
     if (closed) return; closed = true; clearInterval(timer);
     try { rec?.state === 'recording' && rec.stop(); } catch {}
-    stream?.getTracks().forEach(t => t.stop()); o.remove(); if (!fromBack) dropLayer(layer);
+    stream?.getTracks().forEach(t => t.stop()); o.remove(); if (!fromBack) dropLayer(layer); screenBright(false);
   }
+  // A real still photo (the phone's photo pipeline: full resolution, its own low-light processing, the real flash on the
+  // back camera); a frame from the live video if the phone can't. Selfies are saved the way you saw them (mirrored).
   async function takePhoto() {
-    if (flash) { if (front || !(await camTorch(stream, true))) { flashFx.classList.add('on'); await new Promise(r => setTimeout(r, 260)); } else await new Promise(r => setTimeout(r, 350)); }
-    const w = live.videoWidth, h = live.videoHeight; if (!w) return;
-    const c = document.createElement('canvas'); c.width = w; c.height = h; const g = c.getContext('2d');
-    if (front) { g.translate(w, 0); g.scale(-1, 1); }
-    g.drawImage(live, 0, 0, w, h);
+    const track = stream?.getVideoTracks()[0]; if (!track) return;
+    if (flash && front) { flashFx.classList.add('on'); await new Promise(r => setTimeout(r, 260)); }      // the screen lights your face
+    let src = null;
+    if (window.ImageCapture) {
+      try {
+        const ic = new ImageCapture(track), caps = await ic.getPhotoCapabilities().catch(() => null);
+        const opts = {};
+        if (caps?.fillLightMode?.includes(flash && !front ? 'flash' : 'off')) opts.fillLightMode = flash && !front ? 'flash' : 'off';
+        if (caps?.imageWidth?.max) { opts.imageWidth = caps.imageWidth.max; if (caps.imageHeight?.max) opts.imageHeight = caps.imageHeight.max; }
+        const shot = await ic.takePhoto(opts);
+        src = await createImageBitmap(shot);
+      } catch { src = null; }
+    }
+    if (!src) {                                                    // fallback: the live frame (with the torch as the flash)
+      if (flash && !front && await camTorch(stream, true)) await new Promise(r => setTimeout(r, 350));
+      src = live;
+    }
     flashFx.classList.remove('on'); if (flash && !front) camTorch(stream, false);
     o.classList.add('snap'); setTimeout(() => o.classList.remove('snap'), 180);
-    const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.9));
+    let w = src.width || src.videoWidth, h = src.height || src.videoHeight; if (!w) return;
+    if (src === live) { w = live.videoWidth; h = live.videoHeight; }
+    const scale = Math.min(1, 2560 / Math.max(w, h)); w = Math.round(w * scale); h = Math.round(h * scale);   // big enough, not huge
+    const c = document.createElement('canvas'); c.width = w; c.height = h; const g = c.getContext('2d');
+    if (front) { g.translate(w, 0); g.scale(-1, 1); }
+    g.drawImage(src, 0, 0, w, h); src.close?.();
+    let blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.92));
+    if (blob.size > 3.8 * 1024 * 1024) blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.82));
     preview({ blob, kind: 'photo', w, h });
   }
   function startVideo() {
     const mime = camMime(); chunks = [];
-    rec = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: 1_600_000, audioBitsPerSecond: 64_000 } : undefined);
+    rec = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: mode === 'note' ? 1_200_000 : 3_500_000, audioBitsPerSecond: 96_000 } : undefined);   // clearer video (a minute still fits)
     rec.ondataavailable = e => e.data.size && chunks.push(e.data);
     rec.onstop = () => {
       clearInterval(timer); o.classList.remove('recording'); pill.classList.add('hidden'); if (flash && !front) camTorch(stream, false);
@@ -5235,7 +5266,7 @@ async function openCamera(startMode = 'photo') {
   pick.onchange = async () => {
     const f = pick.files[0]; pick.value = ''; if (!f) return;
     if (f.type.startsWith('video/')) {
-      if (f.size > 20 * 1024 * 1024) return toast('That video is too large (max 20 MB)');
+      if (f.size > 32 * 1024 * 1024) return toast('That video is too large (max 32 MB)');
       const meta = await new Promise(res => { const v = document.createElement('video'); v.preload = 'metadata'; v.onloadedmetadata = () => res({ w: v.videoWidth, h: v.videoHeight, dur: v.duration }); v.onerror = () => res({}); v.src = URL.createObjectURL(f); });
       preview({ blob: f, kind: 'video', ...meta, fromGallery: true });
     } else if (f.type.startsWith('image/')) {
@@ -5357,7 +5388,7 @@ function bindVnoteHold(btn) {
     if (state !== s) return s.stream.getTracks().forEach(t => t.stop());
     v.srcObject = s.stream; v.play().catch(() => {});
     const mime = camMime();
-    s.rec = new MediaRecorder(s.stream, mime ? { mimeType: mime, videoBitsPerSecond: 900_000, audioBitsPerSecond: 48_000 } : undefined);
+    s.rec = new MediaRecorder(s.stream, mime ? { mimeType: mime, videoBitsPerSecond: 1_200_000, audioBitsPerSecond: 64_000 } : undefined);
     s.rec.ondataavailable = ev => ev.data.size && s.chunks.push(ev.data);
     s.rec.start(250); s.t0 = Date.now();
     const c = ring.querySelector('circle');
