@@ -82,7 +82,8 @@ const exp = res.filter(r => r === 'X').length * 3 + res.filter(r => r === 'draw'
 }
 // close-guess hints
 { id = await mk('emoji', 5); [, d] = await call('challenge/game/start', { id, today }, H); const sx = m.get(`cgs/${d.sid}`), a = _answerFor('emoji', sx, 0);
-  const typo = a.length > 4 ? a.slice(0, -2) + a.slice(-1) : a + 'x';
+  // a near miss that's never an accepted spelling (dropping a letter could be one: "Bhool Bhulaiya" is accepted)
+  const at = Math.min(2, a.length - 1), typo = a.slice(0, at) + (a[at].toLowerCase() === 'q' ? 'z' : 'q') + a.slice(at + 1);
   [, d] = await call('challenge/game/move', { id, sid: d.sid, guess: typo, today }, H); ok(d.tryAgain && d.hint && /close|spelling|almost|words|start/i.test(d.msg), `typo "${typo}" → ${d.msg}`);
   ok(!JSON.stringify(d).toLowerCase().includes(a.toLowerCase()), 'the hint never contains the answer');
 }
