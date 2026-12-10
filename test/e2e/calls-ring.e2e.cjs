@@ -45,4 +45,29 @@ run(async browser => {
   expect(await B.evaluate(() => typeof callPhoto(me.uid) !== 'undefined'), 'the call screen looks up profile photos');
   // tones
   expect(await A.evaluate(() => { playTone('ringback'); const on = !!tone.timer; stopTone(); return on && !tone.timer; }), 'the caller hears a ringback tone while it rings');
+
+  // the caller's side: the other person's assistant was on when the call started but is off by the time it would pick
+  // up → the call keeps ringing (it used to end after a few seconds, looking like a rejection)
+  const asks = [];
+  await A.route('**/api/ai/assistant', async r => { asks.push(Date.now()); await r.fulfill({ json: asks.length === 1 ? { on: true, name: 'Sejal', after: 5 } : { on: false, name: 'Sejal', after: 5 } }); });
+  const ended = await A.evaluate(async r => {
+    let endedCall = false; const realEnd = window.callEnd; window.callEnd = async () => { endedCall = true; };
+    const fake = { remoteParticipants: { size: 0 } }; callS.lk = fake;
+    await aiNoAnswerWatch(fake, r); await new Promise(res => setTimeout(res, 3600));
+    callS.lk = null; window.callEnd = realEnd; return endedCall;
+  }, dm);
+  expect(asks.length === 2 && !ended && await A.locator('.ai-call').count() === 0, 'assistant turned off meanwhile: checked again, and the call keeps ringing');
+  // and when it's still on, it picks up
+  asks.length = 0;
+  await A.unroute('**/api/ai/assistant');
+  await A.route('**/api/ai/assistant', r => r.fulfill({ json: { on: true, name: 'Sejal', after: 5 } }));
+  await A.route('**/api/ai/turn', r => r.fulfill({ json: { reply: 'Hi', end: true } }));
+  await A.route('**/api/ai/finish', r => r.fulfill({ json: { ok: true, posted: false } }));
+  const handed = await A.evaluate(async r => {
+    let endedCall = false; const realEnd = window.callEnd; window.callEnd = async () => { endedCall = true; callS.lk = null; };
+    const fake = { remoteParticipants: { size: 0 } }; callS.lk = fake; current = r;
+    await aiNoAnswerWatch(fake, r); await new Promise(res => setTimeout(res, 3600));
+    window.callEnd = realEnd; return endedCall;
+  }, dm);
+  expect(handed, 'with the assistant on, it picks up after the chosen time');
 });

@@ -5793,24 +5793,28 @@ function recordGreeting(done) {
 }
 // does the other person in this 1:1 chat have an assistant? (cached a minute)
 const aiAsCache = new Map();
-async function aiAssistantFor(room) {
-  const c = aiAsCache.get(room); if (c && Date.now() - c.at < 60_000) return c.r;
+async function aiAssistantFor(room, fresh = false) {           // fresh: ask the server now (calls must never act on an old answer)
+  const c = aiAsCache.get(room); if (!fresh && c && Date.now() - c.at < 15_000) return c.r;
   try { const r = await api('ai/assistant', { room }); aiAsCache.set(room, { at: Date.now(), r }); return r; } catch { return null; }
 }
 // the call couldn't connect: offer the assistant instead
 async function aiOfferAfterFail(room) {
-  const as = await aiAssistantFor(room); if (!as?.on) return false;
+  const as = await aiAssistantFor(room, true); if (!as?.on) return false;
   const v = await popup({ icon: 'bot', title: `Couldn’t reach ${as.name}`, text: `${as.name}’s AI assistant can take a message for them.`, ok: 'Talk to the assistant', cancel: 'Not now' });
   if (v) aiCallOpen(room, as.name, as);
   return true;
 }
 // a 1:1 call nobody picks up in 25 s: the assistant answers
+// A 1:1 call nobody answers: if the other person's assistant is on (checked fresh, at the start and again right before),
+// it picks up after their chosen time; otherwise the call just keeps ringing (45 s, then "No answer").
 async function aiNoAnswerWatch(lkRoom, room) {
-  const as = await aiAssistantFor(room); if (!as?.on) return;
+  const as = await aiAssistantFor(room, true); if (!as?.on) return;
   setTimeout(async () => {
     if (callS.lk !== lkRoom || lkRoom.remoteParticipants.size) return;
+    const now = await aiAssistantFor(room, true);                     // still on? (they may have just turned it off)
+    if (!now?.on || callS.lk !== lkRoom || lkRoom.remoteParticipants.size) return;   // keep ringing
     await callEnd(true);
-    aiCallOpen(room, as.name, as);
+    aiCallOpen(room, now.name, now);
   }, Math.max(3, (as.after || 15) - 2) * 1000);          // it rang (call/start) a moment before connecting
 }
 
