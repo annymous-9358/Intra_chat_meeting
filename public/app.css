@@ -2241,3 +2241,21 @@ dialog.ai-live .ai-line.typing { opacity: .6; }
 .cam[data-mode="note"] .cam-live { object-fit: cover; }
 .cam-top-r { display: flex; align-items: center; gap: 10px; }
 .cam-hd { height: 36px; padding: 0 14px; border-radius: 999px; border: 1.5px solid rgba(255, 255, 255, .85); background: rgba(0, 0, 0, .25); color: #fff; font-size: 13px; letter-spacing: .04em; cursor: pointer; }
+
+/* Incoming call: who's calling (their photo), Decline / Accept */
+.incoming { position: fixed; inset: 0; z-index: 9800; display: flex; flex-direction: column; align-items: center; justify-content: space-between;
+  padding: calc(28px + env(safe-area-inset-top)) 24px calc(44px + env(safe-area-inset-bottom)); color: #fff;
+  background: radial-gradient(circle at 50% 30%, #23413b 0%, #0b1418 70%); animation: backdrop-in .2s ease; }
+.inc-top { font-size: 13px; letter-spacing: .08em; text-transform: uppercase; opacity: .7; }
+.inc-who { display: flex; flex-direction: column; align-items: center; gap: 10px; text-align: center; }
+.inc-av { width: 128px; height: 128px; font-size: 44px; box-shadow: 0 0 0 0 rgba(37, 211, 102, .45); animation: inc-pulse 1.6s ease-out infinite; }
+@keyframes inc-pulse { 70% { box-shadow: 0 0 0 26px rgba(37, 211, 102, 0); } 100% { box-shadow: 0 0 0 0 rgba(37, 211, 102, 0); } }
+.inc-who b { font-size: 28px; font-weight: 700; margin-top: 8px; } .inc-who span { font-size: 16px; opacity: .8; }
+.inc-btns { display: flex; justify-content: space-around; width: 100%; max-width: 340px; }
+.inc-b { display: flex; flex-direction: column; align-items: center; gap: 8px; } .inc-b small { font-size: 14px; opacity: .85; }
+.inc-b .call-b { width: 68px; height: 68px; }
+.call-b.accept { background: #25d366; color: #fff; animation: inc-shake 1.2s ease-in-out infinite; }
+@keyframes inc-shake { 0%, 60%, 100% { transform: rotate(0); } 70% { transform: rotate(-12deg); } 80% { transform: rotate(12deg); } 90% { transform: rotate(-8deg); } }
+@media (prefers-reduced-motion: reduce) { .inc-av, .call-b.accept { animation: none; } }
+/* the call screen shows photos large */
+.call-av.has-photo { background-size: cover; background-position: center; }

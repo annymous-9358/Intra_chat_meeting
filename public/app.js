@@ -304,6 +304,7 @@ function linkIntent() {
   if (h === '#/friends') return { act: 'friends' };
   if (h === '#/stories') return { act: 'stories' };
   if (h === '#/hidden') return { act: 'hidden' };
+  { const m = h.match(/^#\/call\/([a-z0-9-]{1,40})\?(.*)$/); if (m) { const q = new URLSearchParams(m[2]); return { act: 'call', room: m[1], id: q.get('id'), a: q.get('a') || '0', video: q.get('v') === '1' }; } }
   { const m = h.match(/^#\/challenge\/([a-z0-9]{10})$/); if (m) return { act: 'challenge', id: m[1] }; }
   let mm;
   if ((mm = h.match(/^#\/u\/([a-f0-9]{24})$/))) return { act: 'profile', uid: mm[1] };          // a person's profile (friend request)
@@ -325,6 +326,7 @@ function navTo(url) {
 function runIntent(intent) {
   if (!intent) return;
   if (intent.act === 'new') { history.replaceState(history.state, '', location.pathname); return openNewGroup(); }
+  if (intent.act === 'call') { history.replaceState(history.state, '', location.pathname); return callIntent(intent); }      // from a call notification
   if (intent.act === 'profile') { history.replaceState(history.state, '', location.pathname); setTab('friends'); return showProfile(intent.uid); }
   if (intent.act === 'dm') { history.replaceState(history.state, '', location.pathname); return openDm(intent.uid); }
   if (intent.act === 'story') {
@@ -1961,6 +1963,8 @@ async function setupServiceWorker() {
     navigator.serviceWorker.addEventListener('message', e => {
       if (e.data?.type === 'open' && e.data.room) runIntent({ room: e.data.room, act: e.data.act || 'open', key: e.data.key });
       if (e.data?.type === 'nav' && e.data.url) navTo(e.data.url);
+      if (e.data?.type === 'call') showIncoming(callFromPush(e.data.call));
+      if (e.data?.type === 'call-stop') hideIncoming(e.data.call?.id);
     });
     navigator.serviceWorker.addEventListener('controllerchange', tellSW);
     await navigator.serviceWorker.ready; tellSW();
@@ -3779,6 +3783,10 @@ async function setupNativePush(ask = true) {
       window.Capacitor.addListener('PushNotifications', 'registration', t => { if (t?.value) api('push/native', { room: 'general', token: t.value, platform: nativeOS(), notify: nativePush.granted }).catch(() => {}); });
       window.Capacitor.addListener('PushNotifications', 'registrationError', e => console.warn('push registration failed', e));
       // Tapping a notification opens the right chat (also when the app was closed)
+      window.Capacitor.addListener('PushNotifications', 'pushNotificationReceived', n => {      // the app is open: ring here
+        const d = n?.data || {};
+        if (d.type === 'call') showIncoming(callFromPush(d)); else if (d.type === 'call-stop') hideIncoming(d.id);
+      });
       window.Capacitor.addListener('PushNotifications', 'pushNotificationActionPerformed', a => {
         const d = a?.notification?.data || {};
         if (d.type === 'message' && d.room) runIntent({ room: d.room, act: 'open', key: d.key || null });
@@ -5541,8 +5549,10 @@ async function callConnect(room, r, video, game, outgoing = false) {
   if (inCall()) return;
   const L = await loadLiveKit().catch(() => null); if (!L) return toast('Couldn’t load calling');
   const lkRoom = new L.Room({ adaptiveStream: true, dynacast: true });
-  Object.assign(callS, { lk: lkRoom, room, id: r.call.id, video, game, mic: true, cam: video, at: r.call.at || Date.now(), minimized: game });
+  Object.assign(callS, { lk: lkRoom, room, id: r.call.id, video, game, mic: true, cam: video, at: r.call.at || Date.now(), minimized: game, ringing: outgoing, answeredAt: 0 });
   const re = () => callRender();
+  // the other person picked up: stop the ringback, start the timer
+  lkRoom.on(L.RoomEvent.ParticipantConnected, () => { if (callS.lk === lkRoom && !callS.answeredAt) { callS.answeredAt = Date.now(); callS.ringing = false; stopTone(); callRender(); } });
   lkRoom.on(L.RoomEvent.TrackSubscribed, (track, pub, part) => { if (track.kind === 'audio') { const a = track.attach(); a.dataset.call = part.identity; a.style.display = 'none'; document.body.append(a); a.play?.().catch(() => {}); } re(); });
   lkRoom.on(L.RoomEvent.TrackUnsubscribed, (track) => { track.detach().forEach(e => { if (e.dataset.call) e.remove(); }); re(); });
   for (const ev of ['ParticipantConnected', 'ParticipantDisconnected', 'TrackMuted', 'TrackUnmuted', 'LocalTrackPublished', 'LocalTrackUnpublished', 'ActiveSpeakersChanged']) lkRoom.on(L.RoomEvent[ev], re);
@@ -5559,13 +5569,18 @@ async function callConnect(room, r, video, game, outgoing = false) {
     if (outgoing && !perm && await aiOfferAfterFail(room)) return;
     return toast(perm ? 'Allow the microphone (and camera) for Intra Chat to call' : /invalid token|unauthorized/i.test(why) ? 'Calls aren’t working yet — the server’s LiveKit secret needs to be set' : 'Couldn’t connect the call: ' + why);
   }
-  if (outgoing) aiNoAnswerWatch(lkRoom, room);
+  if (outgoing) {
+    playTone('ringback');                                   // you hear it ringing until they pick up
+    aiNoAnswerWatch(lkRoom, room);
+    setTimeout(() => { if (callS.lk === lkRoom && !lkRoom.remoteParticipants.size && !aiC.o) { toast('No answer'); callEnd(true); } }, RING_MS);
+  } else if (lkRoom.remoteParticipants.size) callS.answeredAt = Date.now();
   callRender();
   callS.ping = setInterval(async () => { try { const p = await api('call/ping', { room, id: callS.id }); if (p.ended && !callS.lk?.remoteParticipants?.size) callEnd(true); } catch {} }, 20_000);
   callS.timer = setInterval(callTick, 1000);
 }
 async function callEnd(tellServer = true) {
   const { lk, room, id } = callS; if (!lk && !callS.o) return;
+  stopTone(); callS.ringing = false;
   clearInterval(callS.ping); clearInterval(callS.timer);
   Object.assign(callS, { lk: null, id: null });
   document.querySelectorAll('audio[data-call]').forEach(a => a.remove());
@@ -5576,7 +5591,7 @@ async function callEnd(tellServer = true) {
   if ($('gameSheet')?.open) renderGame();
   repoll?.();
 }
-const callDur = () => { const s = Math.max(0, Math.floor((Date.now() - callS.at) / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
+const callDur = () => { const s = Math.max(0, Math.floor((Date.now() - (callS.answeredAt || callS.at)) / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };   // timed from the answer
 function callTick() { const t = callS.o?.querySelector('.call-time'); if (t) t.textContent = callDur(); const mt = callS.mini?.querySelector('.call-time'); if (mt) mt.textContent = callDur(); }
 // the full call screen
 function callOpen() {
@@ -5633,7 +5648,7 @@ function callRender() {
   for (const p of parts) {
     seen.add(p.identity);
     let t = grid.querySelector(`[data-id="${CSS.escape(p.identity)}"]`);
-    if (!t) { t = el('div', 'call-tile'); t.dataset.id = p.identity; const av = el('div', 'avatar call-av'); paintAvatar(av, p.name || 'Someone'); t.append(av, el('span', 'call-name', p === lk.localParticipant ? 'You' : (p.name || 'Someone'))); grid.append(t); }
+    if (!t) { t = el('div', 'call-tile'); t.dataset.id = p.identity; const av = el('div', 'avatar call-av'); paintAvatar(av, p.name || 'Someone', { photo: callPhoto(p.identity) }); t.append(av, el('span', 'call-name', p === lk.localParticipant ? 'You' : (p.name || 'Someone'))); grid.append(t); }
     const pub = p.getTrackPublication(L.Track.Source.Camera), track = pub?.track && !pub.isMuted ? pub.track : null;
     let v = t.querySelector('video');
     if (track) { if (!v || v._track !== track) { v?.remove(); v = track.attach(); v._track = track; v.muted = true; v.playsInline = true; if (p === lk.localParticipant && callS.front) v.classList.add('mirror'); t.prepend(v); } }
@@ -5646,10 +5661,12 @@ function callRender() {
   const mic = o.querySelector('.call-b.mic'); mic.innerHTML = svgFor(callS.mic ? 'mic' : 'micOff'); mic.classList.toggle('off', !callS.mic);
   const cam = o.querySelector('.call-b.cam'); cam.innerHTML = svgFor(callS.cam ? 'video' : 'videoOff'); cam.classList.toggle('off', !callS.cam);
   o.querySelector('.call-b.flip').classList.toggle('hidden', !callS.cam);
-  o.querySelector('.call-time').textContent = parts.length > 1 ? callDur() : 'Calling…';
+  o.querySelector('.call-time').textContent = parts.length > 1 ? callDur() : callS.ringing ? 'Ringing…' : 'Calling…';
 }
 // the call going on in the open chat (from each poll): a "Join" banner, and the header button joins it
 function callBannerUpdate(info) {
+  if (info?.declined && inCall() && callS.id === info.declined) { toast('Call declined'); callEnd(false); }
+  if (info?.ring?.includes(me.uid) && info.by !== me.uid && !inCall()) showIncoming({ room: current, id: info.id, byName: info.byName, byUid: info.by, video: info.video });   // ringing you, in the open chat
   aiLiveUpdate(info?.ai || null, info?.id ? info : null);
   info = info?.id ? info : null;
   callS.info = info || null;
@@ -6057,6 +6074,81 @@ async function translateMsg(elm, text) {
   elm.append(box);
   try { const r = await api('ai/translate', { text, to: aiTo() }); box.lastChild.textContent = r.translation; box.title = `${r.from} → ${r.to}`; }
   catch (e) { box.remove(); toast(e.code === 'no_ai' ? 'Translation isn’t switched on for this server yet' : e.message); }
+}
+
+/* ---------------- Ringing: the incoming-call screen, the ringtone and the ringback ---------------- */
+const RING_MS = 45_000;
+// someone's photo for the call screens: you, the other person in a 1:1 chat, or anyone the app has seen
+function callPhoto(uid) {
+  if (!uid) return null;
+  if (uid === me.uid) return me.photo || null;
+  const r = rooms.find(x => x.dm && x.peer?.uid === uid); if (r?.peer?.photo) return r.peer.photo;
+  return friends.friends?.find?.(f => f.uid === uid)?.photo || null;
+}
+// tones made in the browser (no files): "ring" for an incoming call, "ringback" while your call rings at the other end
+const tone = { ctx: null, timer: 0 };
+function playTone(kind) {
+  stopTone();
+  try {
+    const C = tone.ctx ||= new (window.AudioContext || window.webkitAudioContext)(); C.resume?.();
+    const beep = (freqs, t0, dur, vol) => { for (const f of freqs) { const o = C.createOscillator(), g = C.createGain(); o.type = 'sine'; o.frequency.value = f;
+      g.gain.setValueAtTime(0, t0); g.gain.linearRampToValueAtTime(vol, t0 + .03); g.gain.setValueAtTime(vol, t0 + dur - .05); g.gain.linearRampToValueAtTime(0, t0 + dur);
+      o.connect(g).connect(C.destination); o.start(t0); o.stop(t0 + dur + .02); } };
+    const cycle = () => {
+      const t = C.currentTime + .05;
+      if (kind === 'ring') { for (const [i, f] of [[0, 784], [1, 659], [2, 784], [3, 659]]) beep([f, f * 1.5], t + i * .22, .2, .09); for (const [i, f] of [[0, 784], [1, 659], [2, 784], [3, 659]]) beep([f, f * 1.5], t + 1.1 + i * .22, .2, .09); }
+      else { beep([400, 450], t, .4, .06); beep([400, 450], t + .6, .4, .06); }         // the familiar double ring
+    };
+    cycle(); tone.timer = setInterval(cycle, kind === 'ring' ? 3000 : 3000);
+  } catch {}
+  if (kind === 'ring' && navigator.vibrate) { navigator.vibrate([800, 400, 800]); tone.vib = setInterval(() => navigator.vibrate([800, 400, 800]), 3000); }
+}
+function stopTone() { clearInterval(tone.timer); clearInterval(tone.vib); tone.timer = tone.vib = 0; try { navigator.vibrate?.(0); } catch {} }
+const callFromPush = d => d && ({ room: d.room, id: d.id, byName: d.byName, byUid: d.byUid, photo: d.photo || null, video: d.video === '1' || d.video === true });
+// the incoming-call screen: who's calling (photo), Decline / Accept; goes away when answered elsewhere, declined or ended
+const incoming = { o: null, id: null, room: null, check: 0, timeout: 0, done: new Set() };
+function showIncoming(c) {
+  if (!c?.id || !c.room || incoming.done.has(c.id) || incoming.id === c.id || inCall() || c.byUid === me.uid) return;
+  hideIncoming();
+  Object.assign(incoming, { id: c.id, room: c.room });
+  const o = el('div', 'incoming'); o.setAttribute('role', 'dialog'); o.setAttribute('aria-label', `Incoming call from ${c.byName}`);
+  const av = el('div', 'avatar inc-av'); paintAvatar(av, c.byName || 'Someone', { photo: c.photo || callPhoto(c.byUid) });
+  const who = el('div', 'inc-who'); who.append(av, el('b', null, c.byName || 'Someone'), el('span', null, c.video ? 'Incoming video call' : 'Incoming voice call'));
+  const btns = el('div', 'inc-btns');
+  const mk = (cls, icon, label, fn) => { const w = el('div', 'inc-b'); const b = el('button', 'call-b ' + cls); b.type = 'button'; b.innerHTML = svgFor(icon); b.setAttribute('aria-label', label); b.onclick = fn; w.append(b, el('small', null, label)); btns.append(w); };
+  mk('end', 'phoneOff', 'Decline', () => declineIncoming(c));
+  mk('accept', c.video ? 'video' : 'phone', 'Accept', () => acceptIncoming(c));
+  o.append(el('div', 'inc-top', 'Intra Chat'), who, btns); document.body.append(o); incoming.o = o;
+  playTone('ring');
+  incoming.check = setInterval(async () => {                    // still ringing me? (answered on another phone, declined, ended)
+    try { const r = await api('call/state', { room: c.room }); if (!r.call?.id || r.call.id !== c.id || r.call.answered) hideIncoming(c.id, !r.call?.answered); } catch {}
+  }, 2500);
+  incoming.timeout = setTimeout(() => hideIncoming(c.id, true), RING_MS);
+}
+function hideIncoming(id, missed = false) {
+  if (id && incoming.id && id !== incoming.id) return;
+  clearInterval(incoming.check); clearTimeout(incoming.timeout); stopTone();
+  if (incoming.id) incoming.done.add(incoming.id);
+  if (missed && incoming.o) toast('Missed call');
+  incoming.o?.remove(); incoming.o = null; incoming.id = null;
+}
+async function acceptIncoming(c) {
+  hideIncoming(c.id);
+  if (current !== c.room) await openRoom(c.room);
+  callJoin({ id: c.id, video: c.video });
+}
+async function declineIncoming(c) {
+  hideIncoming(c.id);
+  try { await api('call/decline', { room: c.room, id: c.id }); } catch {}
+}
+// from a call notification: a = 1 answer, 2 decline, 0 the ringing screen
+async function callIntent(i) {
+  if (i.a === '2') { incoming.done.add(i.id); try { await api('call/decline', { room: i.room, id: i.id }); toast('Call declined'); } catch {} return; }
+  let st = null; try { st = (await api('call/state', { room: i.room })).call; } catch {}
+  if (!st?.id || st.id !== i.id) { toast('That call has ended'); return openRoom(i.room); }
+  const c = { room: i.room, id: i.id, byName: st.byName, byUid: st.by, video: i.video || st.video };
+  if (i.a === '1') return acceptIncoming(c);
+  showIncoming(c);
 }
 
 /* ---------------- Hidden chats & privacy mode ---------------- */

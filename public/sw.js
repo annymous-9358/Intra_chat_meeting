@@ -1,5 +1,5 @@
 /* Intra Chat service worker: offline app shell + WhatsApp-style push notifications */
-const CACHE = 'intra-chat-v88';
+const CACHE = 'intra-chat-v89';
 const SHELL = ['/', '/index.html', '/app.css', '/app.js', '/manifest.webmanifest', '/logo.svg', '/favicon.ico', '/icons/icon-192.png', '/icons/badge-96.png'];
 
 self.addEventListener('install', e => {
@@ -49,6 +49,19 @@ self.addEventListener('push', e => {
 async function showMessage(d) {
   const room = d.room || 'general';
   const wins = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+  // An incoming 1:1 call: an open app shows its ringing screen; otherwise a call notification that stays until answered
+  if (d.type === 'call' || d.type === 'call-stop') {
+    const open = wins.filter(c => c.visibilityState === 'visible');
+    for (const c of wins) c.postMessage({ type: d.type, call: d });
+    for (const n of await self.registration.getNotifications({ tag: 'call-' + d.id })) n.close();
+    if (d.type === 'call-stop' || open.length) return;
+    return self.registration.showNotification(d.byName || 'Incoming call', {
+      body: d.video === '1' ? 'Incoming video call' : 'Incoming voice call', tag: 'call-' + d.id, renotify: true, requireInteraction: true,
+      icon: d.photo || '/icons/icon-192.png', badge: '/icons/badge-96.png', vibrate: [800, 400, 800, 400, 800], timestamp: d.ts || Date.now(),
+      actions: [{ action: 'decline', title: 'Decline' }, { action: 'answer', title: 'Answer' }],
+      data: { nav: true, url: `/#/call/${d.room}?id=${d.id}&a=0${d.video === '1' ? '&v=1' : ''}`, call: true },
+    });
+  }
   // Someone is looking at this exact chat right now → no notification needed
   const watching = wins.some(c => { const v = viewing.get(c.id); return v && v.visible && v.room === room && c.visibilityState === 'visible'; });
   if (watching) return;
@@ -91,7 +104,8 @@ async function showMessage(d) {
 
 self.addEventListener('notificationclick', e => {
   e.notification.close();
-  const { url = '/', room, key, audio, act: dataAct, direct, nav } = e.notification.data || {};
+  let { url = '/', room, key, audio, act: dataAct, direct, nav, call } = e.notification.data || {};
+  if (call) url = url.replace('&a=0', e.action === 'answer' ? '&a=1' : e.action === 'decline' ? '&a=2' : '&a=0');      // a call: answer / decline / ringing screen
   if (nav) {                       // open the linked screen (profile, 1:1 chat, story…)
     e.waitUntil((async () => {
       const wins = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });

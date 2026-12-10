@@ -27,6 +27,16 @@ class IntraMessagingService : MessagingService() {
             try { ContextCompat.startForegroundService(this, i) } catch (_: Exception) { /* not allowed right now */ }
             return
         }
+        // an incoming 1:1 call: on screen the web app shows its ringing screen; otherwise a ringing call notification
+        if (d["type"] == "call") {
+            if (MainActivity.visible) super.onMessageReceived(remoteMessage) else CallRing.show(this, d)
+            return
+        }
+        if (d["type"] == "call-stop") {                               // answered / declined / the caller hung up
+            CallRing.stop(this, d)
+            if (MainActivity.visible) super.onMessageReceived(remoteMessage)
+            return
+        }
         if (d["type"] == "fun" || d["type"] == "fun-live") {          // fun mode: a friend set this phone's lock / home screen
             try { FunWallpaper.fromPush(this, d) } catch (_: Exception) { }
             return
