@@ -6093,6 +6093,7 @@ function callPhoto(uid) {
 const tone = { ctx: null, timer: 0 };
 function playTone(kind) {
   stopTone();
+  if (kind === 'ring' && isNativeApp()) { tone.native = true; window.Capacitor.nativePromise('Ring', 'start').catch(() => { tone.native = false; }); return; }   // the phone's ringtone
   try {
     const C = tone.ctx ||= new (window.AudioContext || window.webkitAudioContext)(); C.resume?.();
     const beep = (freqs, t0, dur, vol) => { for (const f of freqs) { const o = C.createOscillator(), g = C.createGain(); o.type = 'sine'; o.frequency.value = f;
@@ -6107,7 +6108,12 @@ function playTone(kind) {
   } catch {}
   if (kind === 'ring' && navigator.vibrate) { navigator.vibrate([800, 400, 800]); tone.vib = setInterval(() => navigator.vibrate([800, 400, 800]), 3000); }
 }
-function stopTone() { clearInterval(tone.timer); clearInterval(tone.vib); tone.timer = tone.vib = 0; try { navigator.vibrate?.(0); } catch {} }
+function stopTone() {
+  clearInterval(tone.timer); clearInterval(tone.vib); tone.timer = tone.vib = 0; try { navigator.vibrate?.(0); } catch {}
+  if (tone.native) { tone.native = false; window.Capacitor?.nativePromise?.('Ring', 'stop').catch(() => {}); }
+}
+// a page may only make sound after you've touched it: get the sound engine ready at your first tap, so a call can ring later
+document.addEventListener('pointerdown', () => { try { tone.ctx ||= new (window.AudioContext || window.webkitAudioContext)(); tone.ctx.resume?.(); } catch {} }, { once: true, capture: true });
 const callFromPush = d => d && ({ room: d.room, id: d.id, byName: d.byName, byUid: d.byUid, photo: d.photo || null, video: d.video === '1' || d.video === true });
 // the incoming-call screen: who's calling (photo), Decline / Accept; goes away when answered elsewhere, declined or ended
 const incoming = { o: null, id: null, room: null, check: 0, timeout: 0, done: new Set() };

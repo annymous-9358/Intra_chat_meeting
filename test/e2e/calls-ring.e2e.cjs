@@ -16,7 +16,7 @@ run(async browser => {
   await B.evaluate(([r, u]) => showIncoming(callFromPush({ type: 'call', room: r, id: 'c1', byName: 'Kunik', byUid: u, video: '' })), [dm, a]);
   await B.waitForSelector('.incoming');
   expect((await B.locator('.incoming').innerText()).includes('Kunik') && /Incoming voice call/.test(await B.locator('.incoming').innerText()), 'an incoming call rings full screen: who and voice/video');
-  expect(await B.evaluate(() => !!tone.timer), 'with a ringtone');
+  expect(await B.evaluate(() => !!tone.timer && !!tone.ctx), 'with a ringtone (the sound engine was readied at the first tap)');
   await B.screenshot({ path: OUT + '/incoming-call.png' });
   await B.click('.incoming [aria-label="Decline"]'); await B.waitForTimeout(300);
   expect(calls[0]?.[0] === 'decline' && calls[0][1].id === 'c1' && calls[0][1].room === dm && !(await B.isVisible('.incoming')) && !(await B.evaluate(() => tone.timer)), 'Decline tells the caller and stops ringing');
