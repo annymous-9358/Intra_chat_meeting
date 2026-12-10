@@ -5698,7 +5698,7 @@ async function openAiSettings() {
   // options
   const opts = el('div', 'ai-set-opts');
   const afterBox = el('div', 'ai-set-block'); afterBox.append(el('b', null, 'Pick up after'));
-  const chips = el('div', 'seg'); chips.setAttribute('role', 'radiogroup'); chips.setAttribute('aria-label', 'Pick up after');
+  const chips = el('div', 'chip-row'); chips.setAttribute('role', 'radiogroup'); chips.setAttribute('aria-label', 'Pick up after');
   for (const n of [5, 10, 15, 20, 30, 45, 60]) { const c = el('button', 'seg-btn', `${n} s`); c.type = 'button'; c.dataset.n = n; c.setAttribute('role', 'radio'); c.onclick = () => save({ after: n }, { after: aiMine.after }); chips.append(c); }
   afterBox.append(chips, el('small', 'muted', 'How long a call rings before your assistant answers'));
   const row = (icon, title, fn) => { const b = el('button', 'set-row'); b.type = 'button'; const m = el('div', 's-meta'); m.append(el('b', null, title), el('small')); b.append(icoEl(icon, 's-ico'), m, el('span', 'chev', '›')); b.onclick = fn; return b; };
@@ -5709,7 +5709,7 @@ async function openAiSettings() {
   const langRow = row('translate', 'Summary language', async () => { const l = await aiPickLang('Summaries in', aiMine.lang); if (l) save({ lang: l }, { lang: aiMine.lang }); });
   // its voice (the caller's phone speaks it): tap to hear it
   const voiceBox = el('div', 'ai-set-block'); voiceBox.append(el('b', null, 'Assistant voice'));
-  const vchips = el('div', 'seg'); vchips.setAttribute('role', 'radiogroup'); vchips.setAttribute('aria-label', 'Assistant voice');
+  const vchips = el('div', 'chip-row'); vchips.setAttribute('role', 'radiogroup'); vchips.setAttribute('aria-label', 'Assistant voice');
   for (const [id, v] of Object.entries(AI_VOICES)) {
     const c = el('button', 'seg-btn', v.name); c.type = 'button'; c.dataset.v = id; c.setAttribute('role', 'radio');
     c.onclick = () => { aiSpeech.say(AI_SAMPLE[aiMine.lang] || AI_SAMPLE[aiSpeak()] || AI_SAMPLE.en, AI_SAMPLE[aiMine.lang] ? aiMine.lang : AI_SAMPLE[aiSpeak()] ? aiSpeak() : 'en', id); if (id !== aiMine.voice) save({ voice: id }, { voice: aiMine.voice }); };

@@ -2004,10 +2004,10 @@ dialog.ai-live .ai-line.typing { opacity: .6; }
 .ai-set .set-row small { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ai-set .chev { color: var(--muted); font-size: 22px; line-height: 1; }
 .ai-set-foot { display: block; margin-top: 10px; }
-.seg { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; padding: 2px 0; }
-.seg::-webkit-scrollbar { display: none; }
+.chip-row { display: flex; flex-wrap: wrap; gap: 6px; padding: 2px 0; margin: 0; }          /* every option visible (wraps to a second line) */
+.chip-row::-webkit-scrollbar { display: none; }
 .seg-btn { flex: none; white-space: nowrap; min-width: 52px; padding: 8px 12px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); color: var(--text); font-size: 14px; font-weight: 600; cursor: pointer; transition: background .15s, color .15s, border-color .15s; }
-.seg .seg-btn.on { background: var(--brand); border-color: var(--brand); color: #fff; box-shadow: none; }
+.chip-row .seg-btn.on { background: var(--brand); border-color: var(--brand); color: #fff; box-shadow: none; }
 :root[data-style="ios"] .ai-set .chev { display: none; }              /* iOS rows already draw their own › */
 
 /* iOS style on phones: a floating, frosted tab bar (like Apple Music) — the list scrolls underneath it */
