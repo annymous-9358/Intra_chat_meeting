@@ -39,6 +39,7 @@ http.createServer(async (req, res) => {
       health: healthEnv,                      // Google Health step sync (optional)
       youtubeKey: process.env.YOUTUBE_API_KEY,   // Episode Recall search (optional)
       anthropicKey: process.env.ANTHROPIC_API_KEY,   // AI call assistant and translation (optional)
+      appRepo: process.env.APP_REPO || 'annymous-9358/Intra_chat_meeting',   // the Android app's releases (in-app updates)
       livekit: { url: process.env.LIVEKIT_URL, apiKey: process.env.LIVEKIT_API_KEY, apiSecret: process.env.LIVEKIT_API_SECRET },   // real-time walkie voice (optional)
     });
     res.writeHead(response.status, Object.fromEntries(response.headers));

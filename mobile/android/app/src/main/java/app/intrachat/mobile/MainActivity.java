@@ -23,6 +23,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(SpeechPlugin.class);     // AI call assistant: the phone's speech recognition and voice
         registerPlugin(PhoneCameraPlugin.class); // "HD": the phone's own camera app (Night mode, Portrait…)
         registerPlugin(RingPlugin.class);       // the incoming-call screen's ringtone (the phone's own)
+        registerPlugin(AppUpdatePlugin.class);  // in-app updates (download the new APK, open the installer)
         registerPlugin(SecurePlugin.class);     // blocks screenshots in chats that ask for it, and in view-once media
         super.onCreate(savedInstanceState);
         takeRoom(getIntent());

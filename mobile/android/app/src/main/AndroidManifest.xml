@@ -79,6 +79,8 @@
     <!-- Permissions -->
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- In-app updates: open Android's installer for a newer Intra Chat APK (you confirm it) -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <!-- Fun mode: friends can set the lock / home screen (only when you allow it, per chat) -->
 

@@ -441,7 +441,7 @@ function enterApp() {
   clearInterval(roomsTimer);
   roomsTimer = setInterval(() => { if (document.hidden) return; if (!current) refreshRooms(); loadFriends(); if (Date.now() - storiesAt > 60000) loadStories(); }, 15000);
   loadStories();
-  setupServiceWorker(); updateNotifBanner(); loadFriends(); renderSettings(); paintMeStory(); loadPrivacy(); loadAiSettings().then(() => { if ($('settingsBody')?.childElementCount) renderSettings(); });
+  setupServiceWorker(); updateNotifBanner(); loadFriends(); renderSettings(); paintMeStory(); loadPrivacy(); checkAppUpdate(); loadAiSettings().then(() => { if ($('settingsBody')?.childElementCount) renderSettings(); });
   if (nativeApp()) { setupNativePush(); configureStepSync(); configureNativeWalkie(); }
 }
 // Which messages we've read per chat → the server answers with unread counts for the list
@@ -2732,6 +2732,8 @@ function renderSettings() {
   else if (pushSupported() && Notification.permission !== 'denied') row(pushActive ? '🔔' : '🔕', 'Message notifications', pushActive ? 'On for this device' : 'Off — tap to turn on', () => (pushActive ? disableNotifications() : enableNotifications()).then(renderSettings));
   else row('🔕', 'Message notifications', isIOS && !isStandalone() ? 'Add Intra Chat to your Home Screen first' : 'Blocked in your browser’s site settings', () => (isIOS && !isStandalone() ? iosHelp() : toast('Allow notifications for this site in your browser settings')));
   if (installPrompt) row('📲', 'Install the app', 'Full screen, from your home screen', installApp);
+  if (isNativeApp()) row('download', 'App version', appUpd.mine ? (appUpd.latest?.version > appUpd.mine.version ? `${appUpd.mine.name} · update to ${appUpd.latest.name} available` : `${appUpd.mine.name} · up to date`) : 'Check for updates', () => appUpd.latest?.version > (appUpd.mine?.version || 0) ? doAppUpdate() : checkAppUpdate(true));
+  else if (!isIOS) row('download', 'Get the Android app', 'Calls that ring, notifications and the walkie-talkie when the app is closed', getAndroidApp);
   body.append(el('h3', 'sec-title', 'Account'));
   row('🔑', 'Change password', null, changePassword);
   row('🚪', 'Sign out', null, signOut, 'danger');
@@ -6159,6 +6161,70 @@ async function callIntent(i) {
   const c = { room: i.room, id: i.id, byName: st.byName, byUid: st.by, video: i.video || st.video };
   if (i.a === '1') return acceptIncoming(c);
   showIncoming(c);
+}
+
+/* ---------------- App updates (Android app) and the Android download (website) ---------------- */
+// Every Android build is published as a GitHub release; the server says which is newest (/api/app/latest).
+const appUpd = { mine: null, latest: null, busy: false, checked: 0 };
+async function checkAppUpdate(manual = false) {
+  const seq = appUpd.seq = (appUpd.seq || 0) + 1;                   // only the newest check counts (an older answer can come later)
+  try {
+    const mine = isNativeApp() ? await window.Capacitor.nativePromise('AppUpdate', 'info') : null;
+    const latest = await api('app/latest', { room: 'general' });
+    if (seq !== appUpd.seq) return;
+    appUpd.mine = mine; appUpd.latest = latest; appUpd.checked = Date.now();
+  } catch { if (manual && seq === appUpd.seq) toast('Couldn’t check for updates'); return; }
+  if (isNativeApp()) {
+    const newer = appUpd.mine && appUpd.latest?.version > appUpd.mine.version;
+    if (manual) toast(newer ? `Intra Chat ${appUpd.latest.name} is available` : 'You have the latest version');
+    paintUpdateBanner();
+  } else paintGetAppBanner();
+  if (currentTab === 'settings') renderSettings();
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden && me?.token && Date.now() - appUpd.checked > 6 * 3600_000) checkAppUpdate(); });
+function topBanner(id) {
+  let b = $(id);
+  if (!b) { b = el('div', 'app-banner'); b.id = id; b.setAttribute('role', 'region'); $('notifBanner').before(b); }
+  return b;
+}
+// "Update available" at the top of the chat list (hidden per version once dismissed)
+function paintUpdateBanner() {
+  const l = appUpd.latest, m = appUpd.mine, b = topBanner('updateBanner');
+  const show = l?.version && m && l.version > m.version && store.get('ic-upd-skip') !== String(l.version);
+  b.classList.toggle('hidden', !show); if (!show) return;
+  b.innerHTML = '';
+  const t = el('div', 'ab-text'); t.append(el('b', null, 'Update available'), el('small', null, `Intra Chat ${l.name}${l.size ? ` · ${Math.round(l.size / 1048576)} MB` : ''}`));
+  const go = el('button', 'btn small primary', appUpd.busy ? 'Downloading…' : 'Update'); go.type = 'button'; go.id = 'updateGo'; go.onclick = doAppUpdate;
+  const x = el('button', 'icon-btn'); x.type = 'button'; x.innerHTML = svgFor('x'); x.setAttribute('aria-label', 'Not now'); x.onclick = () => { store.set('ic-upd-skip', String(l.version)); b.classList.add('hidden'); };
+  b.append(icoEl('download', 'ab-ic'), t, go, x);
+}
+async function doAppUpdate() {
+  const l = appUpd.latest; if (!l?.url || appUpd.busy) return;
+  appUpd.busy = true; paintUpdateBanner();
+  const h = window.Capacitor.addListener?.('AppUpdate', 'progress', d => { const g = $('updateGo'); if (g) g.textContent = d.pct >= 0 ? `${d.pct}%` : 'Downloading…'; });
+  try {
+    const r = await window.Capacitor.nativePromise('AppUpdate', 'install', { url: l.url });
+    if (r?.needsPermission) toast('Allow “Install unknown apps” for Intra Chat, then tap Update again');
+    else toast('Tap Install to update Intra Chat');
+  } catch (e) { toast('Update failed — ' + (e.message || 'try again')); }
+  finally { appUpd.busy = false; h?.then?.(x => x.remove()) ?? h?.remove?.(); paintUpdateBanner(); }
+}
+// the website: get the Android app (a one-time banner on Android phones, and a row in Settings)
+const isAndroidWeb = () => /Android/i.test(navigator.userAgent) && !isNativeApp();
+function getAndroidApp() {
+  if (!appUpd.latest?.version) return toast('The Android app isn’t available to download yet');
+  location.href = '/api/app/download';
+  setTimeout(() => toast('Downloading Intra Chat… open the file to install it'), 300);
+}
+function paintGetAppBanner() {
+  const b = topBanner('getAppBanner');
+  const show = isAndroidWeb() && appUpd.latest?.version && !store.get('ic-getapp-skip');
+  b.classList.toggle('hidden', !show); if (!show) return;
+  b.innerHTML = '';
+  const t = el('div', 'ab-text'); t.append(el('b', null, 'Get the Intra Chat app'), el('small', null, 'Calls that ring, notifications and the walkie-talkie when it’s closed'));
+  const go = el('button', 'btn small primary', 'Download'); go.type = 'button'; go.onclick = getAndroidApp;
+  const x = el('button', 'icon-btn'); x.type = 'button'; x.innerHTML = svgFor('x'); x.setAttribute('aria-label', 'Not now'); x.onclick = () => { store.set('ic-getapp-skip', '1'); b.classList.add('hidden'); };
+  b.append(icoEl('download', 'ab-ic'), t, go, x);
 }
 
 /* ---------------- Hidden chats & privacy mode ---------------- */

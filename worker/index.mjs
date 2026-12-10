@@ -55,6 +55,7 @@ export default {
       livekit: { url: env.LIVEKIT_URL, apiKey: env.LIVEKIT_API_KEY, apiSecret: env.LIVEKIT_API_SECRET },
       onRoomChange: notifyHub(env, ctx),             // live updates: the chat's WebSocket hub tells open phones at once
       wsEnabled: !!env.ROOMS,
+      appRepo: env.APP_REPO || 'annymous-9358/Intra_chat_meeting',   // where the Android app's releases are (in-app updates)
       // A waiting poll wakes at once for changes made in this Worker instance; for changes made in another instance
       // it checks D1, and every check costs CPU time (the free plan allows 10 ms per request). So it checks every
       // second for the first 2 s, then every 3 s, for up to 15 s.

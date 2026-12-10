@@ -10,6 +10,8 @@ on:
 jobs:
   apk:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write          # publish the APK as a GitHub Release (in-app updates and the website's download link)
     timeout-minutes: 30
     defaults:
       run:
@@ -46,3 +48,17 @@ jobs:
           name: IntraChat-android-${{ github.run_number }}
           path: mobile/IntraChat-${{ github.run_number }}.apk
           retention-days: 30
+      # Each build becomes a public release ("android-<number>", marked latest): the app checks it for updates and the
+      # website's "Get the Android app" link downloads it. Only builds signed with the Intra Chat key are published, so
+      # every update installs over the previous one.
+      - name: Publish release
+        if: ${{ github.event_name == 'workflow_dispatch' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+        env:
+          KS: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ -z "$KS" ]; then echo "Not signed with the Intra Chat key: not publishing"; exit 0; fi
+          gh release create "android-${{ github.run_number }}" "IntraChat-${{ github.run_number }}.apk" \
+            --repo "${{ github.repository }}" --target "${{ github.sha }}" --latest \
+            --title "Intra Chat for Android · ${{ github.run_number }}" \
+            --notes "Version 1.0.${{ github.run_number }}. Install the APK on Android (it updates the app in place)."
