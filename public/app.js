@@ -6688,7 +6688,7 @@ function renderChallenge(keepScroll) {
   // daily tasks
   if (c.game && d.gameToday) {
     const gt = d.gameToday, info = CG_INFO[c.game.kind];
-    const gs = el('div', 'ch-sec'); const gh = el('h3'); gh.append('Today’s game', infoTip(`${info.how} ${c.game.ptsPer} point${c.game.ptsPer === 1 ? '' : 's'} per ${info.unit}; ${c.game.mode === 'sum' ? 'all plays add up' : 'your best play of the day counts'}. ${c.game.perDay} play${c.game.perDay > 1 ? 's' : ''} a day — leaving a game uses up the play.`, 'How the game works')); gs.append(gh);
+    const gs = el('div', 'ch-sec'); const gh = el('h3'); gh.append('Today’s game', infoTip(`${cgHow(c.game)} ${c.game.ptsPer} point${c.game.ptsPer === 1 ? '' : 's'} per ${info.unit}; ${c.game.mode === 'sum' ? 'all plays add up' : 'your best play of the day counts'}. ${c.game.perDay} play${c.game.perDay > 1 ? 's' : ''} a day — leaving a game uses up the play.`, 'How the game works')); gs.append(gh);
     const card = el('div', 'cg-card'); card.append(icoEl('sparkles', 'cg-ic'));
     const mid = el('div', 'cg-mid'); mid.append(el('b', null, info.name), el('small', null, gt.best !== null ? `Best today ${fmtN(gt.best)} · ${gt.playsLeft} play${gt.playsLeft === 1 ? '' : 's'} left` : `${gt.playsLeft} play${gt.playsLeft === 1 ? '' : 's'} left today`));
     if (c.gameRecord) mid.append(el('small', 'cg-rec', `Record: ${c.gameRecord.uid === me.uid ? 'you' : c.gameRecord.name} · ${fmtN(c.gameRecord.score)}`));
@@ -6722,7 +6722,7 @@ function renderChallenge(keepScroll) {
   ul.append(el('li', null, `${a.points} point${a.points === 1 ? '' : 's'} for every ${fmtN(a.every)} steps`));
   if (a.target) ul.append(el('li', null, `Target: ${fmtN(a.target)} steps a ${a.per}${a.bonus ? ` · +${a.bonus} bonus points each ${a.per} you reach it` : ''}`));
   if (a.cap) ul.append(el('li', null, `Daily step cap: only the first ${fmtN(a.cap)} steps each day count`));
-  if (c.game) ul.append(el('li', null, `Game: ${CG_INFO[c.game.kind].name} — ${c.game.ptsPer} pts per ${CG_INFO[c.game.kind].unit}, ${c.game.mode === 'sum' ? 'all plays add up' : 'best play of the day'}, ${c.game.perDay} a day`));
+  if (c.game) ul.append(el('li', null, `Game: ${CG_INFO[c.game.kind].name} — ${c.game.ptsPer} pts per ${CG_INFO[c.game.kind].unit}, ${c.game.mode === 'sum' ? 'all plays add up' : 'best play of the day'}, ${c.game.perDay} a day${c.game.secs ? `, ${cgFmtT(c.game.secs * 1000)} per game` : ''}`));
   ul.append(el('li', null, `Tie-breaker: ${{ steps: 'more steps', days: `more ${a.per === 'week' ? 'weeks' : 'days'} hitting the target`, joined: 'joined first' }[c.tiebreak]}`));
   ul.append(el('li', null, `Publish ${fmtDay(c.publishAt)} · runs ${fmtDay(c.start)} – ${fmtDay(c.end)}`));
   rules.append(ul); body.append(rules);
@@ -6948,13 +6948,30 @@ function openChallengeForm(old) {
   const gHint = el('small', 'muted ch-hint');
   const gSounds = { wrong: 'fahh', right: 'crore', ...(old?.game?.sounds || {}) };
   const gl4 = el('div', 'field'); gl4.append(el('span', null, 'Sounds'), soundPicker(gSounds));
-  gBox.append(g2, gl3, gl4, gHint); f.append(gBox);
-  const paintGame = () => { gBox.classList.toggle('hidden', !gk.value); if (gk.value) gHint.textContent = `${CG_INFO[gk.value].how} e.g. ${gPts.value || 0} pts per ${CG_INFO[gk.value].unit}.`; };
-  gk.onchange = () => { if (gk.value && !old?.game) gPts.value = { math: 2, reaction: 0.05, memory: 5, bubbles: 1, dash: 0.5, stack: 3, emoji: 5, scramble: 3, rps: 2, ttt: 3 }[gk.value]; paintGame(); }; gPts.oninput = paintGame; paintGame();
+  // timed games: how long one play lasts — presets or any custom length (15 s – 10 min)
+  const gTime = el('div', 'field ch-gtime'); let gSecs = old?.game?.secs || null;
+  const tChips = el('div', 'gs-chips'), tCustom = el('div', 'ch-gtime-custom hidden');
+  const tMin = inp('number', '', { min: 0, max: 10, placeholder: 'min' }), tSec = inp('number', '', { min: 0, max: 59, placeholder: 'sec' });
+  tCustom.append(tMin, el('span', null, 'min'), tSec, el('span', null, 'sec'));
+  const tPresets = [30, 60, 90, 120, 180, 300], tLabel = n => n % 60 === 0 ? `${n / 60} min` : n > 60 ? `${Math.floor(n / 60)}m ${n % 60}s` : `${n} s`;
+  const paintTime = () => {
+    const def = CG_SECS[gk.value]; gTime.classList.toggle('hidden', !def); if (!def) return;
+    const cur = gSecs || def, custom = tCustom.dataset.on === '1' || !tPresets.includes(cur);
+    tChips.replaceChildren(...[...new Set([...tPresets, def])].sort((a, b) => a - b).map(n => { const b = el('button', 'chip-btn' + (!custom && n === cur ? ' on' : ''), tLabel(n) + (n === def ? ' · default' : '')); b.type = 'button'; b.onclick = () => { gSecs = n === def ? null : n; tCustom.dataset.on = ''; paintTime(); }; return b; }));
+    const cb = el('button', 'chip-btn' + (custom ? ' on' : ''), 'Custom'); cb.type = 'button'; cb.onclick = () => { tCustom.dataset.on = '1'; tMin.value = Math.floor(cur / 60); tSec.value = cur % 60; paintTime(); tSec.focus(); }; tChips.append(cb);
+    tCustom.classList.toggle('hidden', !custom); if (custom && tMin.value === '' && tSec.value === '') { tMin.value = Math.floor(cur / 60); tSec.value = cur % 60; }
+  };
+  tMin.oninput = tSec.oninput = () => { gSecs = (Math.max(0, +tMin.value || 0)) * 60 + Math.max(0, +tSec.value || 0); paintGame(); };
+  gTime.append(el('span', null, 'Time per game'), tChips, tCustom);
+  gBox.append(g2, gTime, gl3, gl4, gHint); f.append(gBox);
+  const paintGame = () => { gBox.classList.toggle('hidden', !gk.value); paintTime(); if (gk.value) gHint.textContent = `${cgHow({ kind: gk.value, secs: CG_SECS[gk.value] ? gSecs : null })} e.g. ${gPts.value || 0} pts per ${CG_INFO[gk.value].unit}.`; };
+  gk.onchange = () => { if (gk.value !== old?.game?.kind) { gSecs = null; tCustom.dataset.on = ''; tMin.value = tSec.value = ''; } if (gk.value && !old?.game) gPts.value = { math: 2, reaction: 0.05, memory: 5, bubbles: 1, dash: 0.5, stack: 3, emoji: 5, scramble: 3, rps: 2, ttt: 3 }[gk.value]; paintGame(); }; gPts.oninput = paintGame; paintGame();
   const err = el('p', 'error'); const save = el('button', 'btn primary block', old ? 'Save changes' : 'Create challenge'); save.type = 'submit';
   f.append(err, save);
   f.onsubmit = async e => {
-    e.preventDefault(); err.textContent = ''; save.disabled = true;
+    e.preventDefault(); err.textContent = '';
+    if (CG_SECS[gk.value] && gSecs && !(gSecs >= 15 && gSecs <= 600)) { err.textContent = 'Time per game must be between 15 seconds and 10 minutes'; return; }
+    save.disabled = true;
     try {
       let banner = bannerUrl;
       if (bannerFile) {
@@ -6965,7 +6982,7 @@ function openChallengeForm(old) {
       const payload = { room: 'general', audience: aud.value || null, id: old?.id, title: title.value, desc: desc.value, banner, publishAt: pub.value, start: st.value, end: en.value, today: localDay(),
         activity: { per: per.value, target: +target.value, every: +every.value, points: +points.value, cap: +cap.value, bonus: +bonus.value }, tiebreak: tb.value,
         tasks: tasks.map(t => ({ id: t.id, kind: t.kind, title: t.title, target: t.target, points: t.points })),
-        game: gk.value ? { kind: gk.value, perDay: +gPer.value, ptsPer: +gPts.value, mode: gMode.value, sounds: gSounds } : null };
+        game: gk.value ? { kind: gk.value, perDay: +gPer.value, ptsPer: +gPts.value, mode: gMode.value, sounds: gSounds, ...(CG_SECS[gk.value] && gSecs ? { secs: gSecs } : {}) } : null };
       const r = await api(old ? 'challenge/update' : 'challenge/create', payload);
       d.close(); toast(old ? 'Challenge updated' : 'Challenge created — share it with your team!');
       openChallenge(r.challenge.id);
@@ -7000,6 +7017,13 @@ const CG_INFO = {
   ttt: { name: 'Tic-tac-toe', fun: true, how: '5 games against the computer (you take turns going first). A win scores 3, a draw 1.', unit: 'score point' },
 };
 const cg = { layer: null, c: null };
+// the countdown beside a timed game's bar: 1:05 … 0:09 (red, pulsing for the last 10 s)
+const cgFmtT = ms => { const t = Math.max(0, Math.ceil(ms / 1000)); return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`; };
+const cgClk = (c, ms) => { const t = cgFmtT(ms); if (c.textContent !== t) { c.textContent = t; c.classList.toggle('low', ms <= 10000); } };
+const cgSecsText = n => n % 60 === 0 ? `${n / 60} min` : n > 60 ? `${Math.floor(n / 60)} min ${n % 60} s` : `${n} seconds`;
+// the "how it works" line with this challenge's own time
+const cgHow = g => g.secs ? CG_INFO[g.kind].how.replace(/in \d+ seconds/, 'in ' + cgSecsText(g.secs)) : CG_INFO[g.kind].how;
+const CG_SECS = { math: 60, bubbles: 30, emoji: 90, scramble: 75 };
 function cgEl() {
   let o = $('cgPlay'); if (o) return o;
   o = el('div', 'cg-play hidden'); o.id = 'cgPlay'; o.setAttribute('role', 'dialog');
@@ -7025,7 +7049,7 @@ const cgNorm = s => String(s || '').toLowerCase().normalize('NFKD').replace(/[\u
 async function cgHash(salt, a) { const b = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${salt}:${a}`)); return [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join('').slice(0, 20); }
 async function playChallengeGame(c) {
   const g = c.game, info = CG_INFO[g.kind];
-  const yes = await popup({ icon: 'sparkles', title: info.name, text: `${info.how}\n\n${g.ptsPer} point${g.ptsPer === 1 ? '' : 's'} per ${info.unit}, ${g.mode === 'sum' ? 'all plays add up' : 'your best play of the day counts'}. Leaving a game uses up the play.`, ok: 'Start' });
+  const yes = await popup({ icon: 'sparkles', title: info.name, text: `${cgHow(g)}\n\n${g.ptsPer} point${g.ptsPer === 1 ? '' : 's'} per ${info.unit}, ${g.mode === 'sum' ? 'all plays add up' : 'your best play of the day counts'}. Leaving a game uses up the play.`, ok: 'Start' });
   if (!yes) return;
   let s, offline = false;
   const tk = cgTicketFor(c.id);
@@ -7081,7 +7105,7 @@ async function cgFinishOffline(stage, payload) {
 // Emoji Guess / Word Scramble: type answers against the clock; each one is checked on the server
 function cgGuess(stage, s) {
   const emoji = cg.c.game.kind === 'emoji'; let cur = emoji ? s.puzzle : s.word, score = 0, busy = false; const end = performance.now() + s.secs * 1000;
-  const top = el('div', 'cg-top'); const bar = el('div', 'cg-bar'); const fill = el('i'); bar.append(fill); const cnt = el('b', null, '0'); top.append(bar, cnt);
+  const top = el('div', 'cg-top'); const bar = el('div', 'cg-bar'); const fill = el('i'); bar.append(fill); const cnt = el('b', null, '0'); const clk = el('span', 'cg-clock', cgFmtT(s.secs * 1000)); top.append(bar, clk, cnt);
   const cat = el('small', 'cg-cat'), big = el('div', emoji ? 'cg-emoji' : 'cg-letters'), hint = el('small', 'muted'), fb = el('p', 'cg-fb');
   const form = el('form', 'cg-guess'); const inp = el('input'); inp.type = 'text'; inp.autocomplete = 'off'; inp.autocapitalize = 'off'; inp.spellcheck = false; inp.placeholder = 'Your answer'; inp.maxLength = 60;
   const go = el('button', 'btn primary', 'Guess'); go.type = 'submit'; const skip = el('button', 'btn', 'Skip'); skip.type = 'button';
@@ -7122,7 +7146,7 @@ function cgGuess(stage, s) {
   form.onsubmit = e => { e.preventDefault(); if (inp.value.trim()) send({ guess: inp.value }); };
   skip.onclick = () => send({ skip: true });
   stage.append(top, cat, big, hint, form, row, fb); show(); setTimeout(() => inp.focus(), 50);
-  cg.tick = setInterval(() => { const left = end - performance.now(); fill.style.width = Math.max(0, left / (s.secs * 1000) * 100) + '%'; if (left <= 0) cgFinish(stage, {}); }, 100);
+  cg.tick = setInterval(() => { const left = end - performance.now(); fill.style.width = Math.max(0, left / (s.secs * 1000) * 100) + '%'; cgClk(clk, left); if (left <= 0) cgFinish(stage, {}); }, 100);
 }
 // Rock Paper Scissors: 10 rounds; the computer's pick comes from the server
 function cgRps(stage, s) {
@@ -7193,7 +7217,7 @@ function cgTtt(stage, s) {
 // Quick Math: 60 s of sums with an on-screen keypad (also works with a keyboard)
 function cgMath(stage, s) {
   const answers = []; let i = 0, typed = '', right = 0; const end = performance.now() + s.secs * 1000;
-  const top = el('div', 'cg-top'); const bar = el('div', 'cg-bar'); const fill = el('i'); bar.append(fill); const cnt = el('b', null, '0'); top.append(bar, cnt);
+  const top = el('div', 'cg-top'); const bar = el('div', 'cg-bar'); const fill = el('i'); bar.append(fill); const cnt = el('b', null, '0'); const clk = el('span', 'cg-clock', cgFmtT(s.secs * 1000)); top.append(bar, clk, cnt);
   const q = el('div', 'cg-q'), ans = el('div', 'cg-ans'), pad = el('div', 'cg-pad');
   const show = () => { const p = s.problems[i]; q.textContent = p ? `${p.a} ${p.op} ${p.b} =` : 'Done!'; ans.textContent = typed || ' '; };
   const submit = () => {
@@ -7207,7 +7231,7 @@ function cgMath(stage, s) {
   const onKey = e => { if ($('cgPlay').classList.contains('hidden') || cg.done) return document.removeEventListener('keydown', onKey); if (/^\d$/.test(e.key)) { e.preventDefault(); key(e.key); } else if (e.key === 'Backspace') { e.preventDefault(); key('del'); } else if (e.key === 'Enter') { e.preventDefault(); key('ok'); } };
   document.addEventListener('keydown', onKey);
   stage.append(top, q, ans, pad); show();
-  cg.tick = setInterval(() => { const left = end - performance.now(); fill.style.width = Math.max(0, left / (s.secs * 1000) * 100) + '%'; if (left <= 0) cgFinish(stage, { answers }); }, 100);
+  cg.tick = setInterval(() => { const left = end - performance.now(); fill.style.width = Math.max(0, left / (s.secs * 1000) * 100) + '%'; cgClk(clk, left); if (left <= 0) cgFinish(stage, { answers }); }, 100);
 }
 // Reaction Time: 5 rounds — wait for green, then tap
 function cgReaction(stage, s) {
@@ -7253,7 +7277,7 @@ function cgMemory(stage, s) {
 // Bubble Pop: 30 s, tap the rising bubbles (golden ones are worth 3)
 function cgBubbles(stage, s) {
   let score = 0, spawnEvery = 520, last = 0; const end = performance.now() + s.secs * 1000;
-  const top = el('div', 'cg-top'); const bar = el('div', 'cg-bar'); const fill = el('i'); bar.append(fill); const cnt = el('b', null, '0'); top.append(bar, cnt);
+  const top = el('div', 'cg-top'); const bar = el('div', 'cg-bar'); const fill = el('i'); bar.append(fill); const cnt = el('b', null, '0'); const clk = el('span', 'cg-clock', cgFmtT(s.secs * 1000)); top.append(bar, clk, cnt);
   const field = el('div', 'cg-field'); stage.append(top, field);
   const spawn = () => {
     const gold = Math.random() < .1, size = gold ? 54 : 48 + Math.random() * 34, b = el('button', 'cg-bubble' + (gold ? ' gold' : ''));
@@ -7266,7 +7290,7 @@ function cgBubbles(stage, s) {
   };
   cg.tick = setInterval(() => {
     const now = performance.now(), left = end - now;
-    fill.style.width = Math.max(0, left / (s.secs * 1000) * 100) + '%';
+    fill.style.width = Math.max(0, left / (s.secs * 1000) * 100) + '%'; cgClk(clk, left);
     if (now - last > spawnEvery) { last = now; spawn(); spawnEvery = Math.max(260, spawnEvery - 6); }
     if (left <= 0) { field.querySelectorAll('.cg-bubble').forEach(x => x.remove()); cgFinish(stage, { score }); }
   }, 50);

@@ -5,18 +5,28 @@ run(async browser => {
   await A.click('.nav-btn[data-tab=challenges]'); await A.click('#newChallengeBtn'); await A.waitForSelector('#challengeSheet[open]');
   const groups = await A.evaluate(() => [...document.querySelectorAll('#challengeSheet optgroup')].map(g => g.label + ': ' + [...g.children].map(o => o.textContent).join(', ')).join(' | '));
   expect(/Fun games:.*Emoji Guess.*Word Scramble.*Rock Paper Scissors.*Tic-tac-toe/.test(groups) && /Brain games: Quick Math/.test(groups), 'the form lists fun and brain games');
+  // timed games: a time-per-game picker with presets and a custom length
+  await A.selectOption('#challengeSheet select >> nth=' + await A.evaluate(() => [...document.querySelectorAll('#challengeSheet select')].findIndex(s => [...s.options].some(o => o.value === 'scramble'))), 'scramble');
+  expect(await A.isVisible('.ch-gtime') && /1m 15s ·\sdefault/.test(await A.textContent('.ch-gtime .gs-chips')), 'word scramble shows time per game (75 s default)');
+  await A.click('.ch-gtime .chip-btn:has-text("Custom")'); await A.fill('.ch-gtime-custom input >> nth=0', '2'); await A.fill('.ch-gtime-custom input >> nth=1', '30');
+  expect(/in 2 min 30 s/.test(await A.textContent('.ch-game-opts .ch-hint')), 'the how-it-works hint uses the custom time');
+  await A.screenshot({ path: OUT + '/game-time-picker.png' });
+  await A.selectOption('#challengeSheet select >> nth=' + await A.evaluate(() => [...document.querySelectorAll('#challengeSheet select')].findIndex(s => [...s.options].some(o => o.value === 'scramble'))), 'rps');
+  expect(!(await A.isVisible('.ch-gtime')), 'untimed games have no time picker');
   await A.keyboard.press('Escape'); await A.waitForTimeout(300);
   const quit = async () => { await A.click('.cg-head .icon-btn[aria-label=Quit]'); await A.waitForTimeout(600); };
   // Emoji Guess
   await playChallengeGame(A, await makeChallenge(A, 'emoji'));
   await A.fill('.cg-guess input', 'definitely wrong'); await A.keyboard.press('Enter'); await A.waitForTimeout(600);
   expect((await A.textContent('.cg-fb')).includes('try again') && (await A.textContent('.cg-emoji')).length > 0, 'emoji: a wrong guess says try again');
+  expect(/^1:[23]\d$/.test(await A.textContent('.cg-clock')), 'emoji: countdown starts at 1:30');
   await A.click('.cg-btns button:has-text("Skip")'); await A.waitForTimeout(600);
   expect((await A.textContent('.cg-fb')).startsWith('It was:'), 'emoji: skip shows the answer');
   await quit();
   // Word Scramble
-  await playChallengeGame(A, await makeChallenge(A, 'scramble'));
+  await playChallengeGame(A, await makeChallenge(A, 'scramble', { secs: 150 }));
   expect((await A.textContent('.cg-letters')).length >= 4, 'scramble: shows the letters');
+  await A.screenshot({ path: OUT + '/game-countdown.png' }); expect(/^2:(2\d|30)$/.test(await A.textContent('.cg-clock')), 'a numeric countdown beside the time bar (custom 2:30)');
   await A.screenshot({ path: OUT + '/scramble.png' }); await quit();
   // Rock Paper Scissors: 10 rounds
   await playChallengeGame(A, await makeChallenge(A, 'rps'));

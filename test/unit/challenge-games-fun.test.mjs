@@ -94,3 +94,16 @@ const exp = res.filter(r => r === 'X').length * 3 + res.filter(r => r === 'draw'
 { [, d] = await call('challenge/create', { title: 'Snd', publishAt: ymd(-1), start: ymd(-1), end: ymd(5), today, activity: { per: 'day', target: 8000, every: 1000, points: 5 }, tasks: [], game: { kind: 'emoji', perDay: 3, ptsPer: 5, mode: 'best', sounds: { wrong: 'bruh', right: 'ftp://x' } } }, K);
   const cid = d.challenge.id; [, d] = await call('challenge/get', { id: cid, today }, K);
   ok(d.challenge.game.sounds.wrong === 'bruh' && d.challenge.game.sounds.right === 'crore', 'challenge game keeps its sounds (bad value → default)'); }
+// Custom time per game (timed games only, 15 s – 10 min)
+{ const mkT = async (kind, secs) => { [, d] = await call('challenge/create', { title: 'T ' + kind, publishAt: ymd(-1), start: ymd(-1), end: ymd(5), today, activity: { per: 'day', target: 8000, every: 1000, points: 5 }, tasks: [], game: { kind, perDay: 10, ptsPer: 1, secs } }, K); const cid = d.challenge.id; await call('challenge/join', { id: cid, today }, H); return [cid, d.challenge.game]; };
+  let [cid, g] = await mkT('scramble', 180); ok(g.secs === 180, 'custom time saved');
+  [, d] = await call('challenge/game/start', { id: cid, today }, H); ok(d.secs === 180, 'game starts with the custom time');
+  let x = m.get(`cgs/${d.sid}`); ok(x.n === 48, 'a longer game gets more words (20 per 75 s)');
+  x.at -= 120_000; m.set(`cgs/${d.sid}`, x);
+  [, d] = await call('challenge/game/move', { id: cid, sid: d.sid, skip: true, today }, H); ok(!d.over, 'still playing at 2 min of a 3-min game');
+  [cid, g] = await mkT('emoji', 5); ok(g.secs === 15, 'too short → 15 s');
+  [cid, g] = await mkT('math', 5000); ok(g.secs === 600, 'too long → 10 min');
+  [cid, g] = await mkT('bubbles', 45); [, d] = await call('challenge/game/start', { id: cid, today }, H); const sid2 = d.sid; ok(d.secs === 45, 'bubbles: custom time');
+  x = m.get(`cgs/${sid2}`); x.at -= 60_000; m.set(`cgs/${sid2}`, x);
+  [s] = await call('challenge/game/finish', { id: cid, sid: sid2, score: 60, today }, H); ok(s === 200, 'a 45-s bubble round lasting 60 s is still accepted (grace)');
+  [cid, g] = await mkT('rps', 100); ok(!('secs' in g), 'untimed games ignore a time'); }
