@@ -155,3 +155,9 @@ await call('fun/settings', { room: 'floor', lock: false, home: false }, B); push
   [, r] = await call('fun/send', { room: 'floor', url: await upload(K), target: 'lock', to: [B.uid], sid, live: true, final: true, kind: 'doodle' }, K);
   ok(sent.some(x => x.data.type === 'fun' && x.data.sid === sid && x.data.kind === 'doodle'), 'the final picture tells the phone which doodle it belongs to');
   [, w] = await call('fun/watch', { room: 'floor', sid, seq: 0 }, B); ok(w.done, 'the live wallpaper sees the doodle finish'); }
+// a send from the offline outbox carries an id: sent twice (a retry on a bad network), it happens once
+{ const notes = async () => (await call('poll', { room: 'floor' }, K))[1].messages.filter(x => x.sys === 'fun').length;
+  const n0 = await notes();
+  const [s1, a1] = await call('fun/send', { room: 'floor', url: url1, target: 'both', final: true, kind: 'photo', opId: 'op-abc12345' }, K); const n1 = await notes();
+  const [s2, a2] = await call('fun/send', { room: 'floor', url: url1, target: 'both', final: true, kind: 'photo', opId: 'op-abc12345' }, K);
+  ok(s1 === 200 && s2 === 200 && n1 === n0 + 1 && JSON.stringify(a1) === JSON.stringify(a2) && await notes() === n1, 'an outbox send retried with the same id happens only once'); }

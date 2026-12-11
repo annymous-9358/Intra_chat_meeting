@@ -441,7 +441,7 @@ function enterApp() {
   clearInterval(roomsTimer);
   roomsTimer = setInterval(() => { if (document.hidden) return; if (!current) refreshRooms(); loadFriends(); if (Date.now() - storiesAt > 60000) loadStories(); }, 15000);
   loadStories();
-  setupServiceWorker(); updateNotifBanner(); loadFriends(); renderSettings(); paintMeStory(); loadPrivacy(); checkAppUpdate(); loadAiSettings().then(() => { if ($('settingsBody')?.childElementCount) renderSettings(); });
+  setupServiceWorker(); updateNotifBanner(); loadFriends(); renderSettings(); paintMeStory(); loadPrivacy(); checkAppUpdate(); obFlush(); loadAiSettings().then(() => { if ($('settingsBody')?.childElementCount) renderSettings(); });
   if (nativeApp()) { setupNativePush(); configureStepSync(); configureNativeWalkie(); }
 }
 // Which messages we've read per chat → the server answers with unread counts for the list
@@ -4665,7 +4665,8 @@ const funTargetName = t => t === 'both' ? 'lock & home screen' : t === 'home' ? 
 async function openFun() {
   if (!current) return;
   const room = current;
-  let st; try { st = await api('fun/state', { room }); } catch (e) { return toast(e.message); }
+  let st; try { st = await api('fun/state', { room }); store.setJson('ic-fun:' + room, st); }          // (kept for offline)
+  catch (e) { st = isNetErr(e) && store.json('ic-fun:' + room, null); if (!st) return toast(e.message); st.offline = true; toast('You’re offline — what you send goes when you’re back online'); }
   const { d, inner } = sheet('funSheet', 'Fun mode');
   inner.append(el('p', 'muted small', 'Friends here can set your phone’s lock screen or home screen — a photo, or a doodle you watch appear live. Only if you turn it on, and you can turn it off anytime.'));
   // your screen
@@ -4750,11 +4751,12 @@ const funBestTarget = people => people.some(p => p.lock) ? 'lock' : 'home';
 const funSentToast = (r, what) => toast(r.sent.length ? `${what} is on ${r.sent.join(', ')}’s screen now` : r.skipped.length ? `Couldn’t reach ${r.skipped.join(', ')}’s phone — they need to open the latest Intra Chat Android app once` : 'Nobody here allows that screen right now');
 // Camera: the photo goes straight onto their screen
 async function funQuickPhoto(room, people, img) {
-  toast('Sending…');
   try {
     const blob = await new Promise(r => funCover(img).toBlob(r, 'image/jpeg', 0.86));
-    const url = await upload(blob);
-    funSentToast(await api('fun/send', { room, url, target: funBestTarget(people), final: true, kind: 'photo' }), 'Your photo');
+    const body = { target: funBestTarget(people), final: true, kind: 'photo' };
+    if (navigator.onLine) toast('Sending…');
+    await orQueue(async () => { const url = await upload(blob, null, room); funSentToast(await api('fun/send', { room, url, ...body }), 'Your photo'); },
+      { kind: 'fun-send', room, blob, body, label: 'Your photo' });                     // no network: it waits in the outbox
   } catch (e) { toast(e.message); }
 }
 // Gallery: a photo or a video
@@ -4770,10 +4772,11 @@ async function funVideoSend(room, people, file) {
   // its length (some files never report it: don't wait forever — the 20 MB limit still applies)
   const secs = await new Promise(r => { const v = document.createElement('video'); v.preload = 'metadata'; v.onloadedmetadata = () => r(v.duration); v.onerror = () => r(0); setTimeout(() => r(0), 3000); v.src = URL.createObjectURL(file); });
   if (secs > 31) return toast('Keep videos to 30 seconds or less');
-  toast('Sending video…');
+  if (navigator.onLine) toast('Sending video…');
   try {
-    const url = await upload(file, 'video');
-    funSentToast(await api('fun/send', { room, url, target: funBestTarget(people), final: true, kind: 'video' }), 'Your video');
+    const body = { target: funBestTarget(people), final: true, kind: 'video' };
+    await orQueue(async () => { const url = await upload(file, 'video', room); funSentToast(await api('fun/send', { room, url, ...body }), 'Your video'); },
+      { kind: 'fun-send', room, blob: file, uploadKind: 'video', body, label: 'Your video' });
   } catch (e) { toast(e.message); }
 }
 // Preview what a fun-mode note set: a photo, or a video (with controls)
@@ -5033,7 +5036,14 @@ function funPad(room, people, bgImg = null, photoOnly = false) {
     while (busy || opsBusy) await new Promise(r => setTimeout(r, 80));
     await pushOps(); while (opsBusy) await new Promise(r => setTimeout(r, 80));
     done = true;
-    let r; try { r = await frame(true); } catch (e) { toast(e.message); send.disabled = false; send.textContent = 'Try again'; done = false; return; }   // (the pad stays frozen: Try again sends the same picture)
+    let r; try { r = await frame(true); } catch (e) {
+      if (isNetErr(e)) {                     // no network: the finished doodle waits in the outbox (as a picture — "live" needs a connection)
+        const blob = await encode(picture(FUN_W, FUN_H), true);
+        await obAdd({ kind: 'fun-send', room, blob, body: { target, to, final: true, kind: photoOnly ? 'photo' : 'doodle' }, label: photoOnly ? 'Your photo' : 'Your doodle' });
+        closeLayer(layer, close); toast('You’re offline — your doodle goes when you’re back online'); return;
+      }
+      toast(e.message); send.disabled = false; send.textContent = 'Try again'; done = false; return;
+    }   // (the pad stays frozen: Try again sends the same picture)
     closeLayer(layer, close);
     toast(r.sent.length ? `On ${r.sent.join(', ')}’s ${funTargetName(target)} now` : r.skipped.length ? `Couldn’t reach ${r.skipped.join(', ')}’s phone — they need to open the latest Intra Chat Android app once` : 'Nobody here allows that screen right now');
   };
@@ -6227,6 +6237,77 @@ function paintGetAppBanner() {
   b.append(icoEl('download', 'ab-ic'), t, go, x);
 }
 
+/* ---------------- Offline: an outbox for things done without a network (sent when it's back) ---------------- */
+// Kept in IndexedDB (it holds photos and videos as they are, survives restarts, works in the app and the browser).
+// Each item has an id the server remembers, so a retry over a bad network never does it twice; it's deleted only
+// once the server has answered.
+const outbox = { db: null, busy: false, count: 0, timer: 0 };
+const isNetErr = e => !e?.status || e.status >= 500 || e.status === 429;          // worth trying again later
+function obDb() {
+  return outbox.db ||= new Promise((res, rej) => {
+    const r = indexedDB.open('intra-outbox', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('ops', { keyPath: 'id' });
+    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+  });
+}
+async function obTx(mode, fn) { const db = await obDb(); return new Promise((res, rej) => { const t = db.transaction('ops', mode), s = t.objectStore('ops'); const out = fn(s); t.oncomplete = () => res(out?.result ?? out); t.onerror = () => rej(t.error); }); }
+const obAll = () => obTx('readonly', s => s.getAll()).then(a => (a || []).filter(o => o.uid === me.uid).sort((x, y) => x.at - y.at));
+const obPut = op => obTx('readwrite', s => s.put(op));
+const obDel = id => obTx('readwrite', s => s.delete(id));
+async function obAdd(op) {
+  op.id ||= 'op-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+  Object.assign(op, { at: Date.now(), tries: 0, uid: me.uid });
+  await obPut(op); obPaint(); setTimeout(obFlush, 1500);
+  return op;
+}
+// what each kind of item does when the network is back
+const OB_RUN = {
+  async 'fun-send'(op) {
+    if (!op.url) { op.url = await upload(op.blob, op.uploadKind || null, op.room); delete op.blob; await obPut(op); }   // the file first (once)
+    const r = await api('fun/send', { ...op.body, room: op.room, url: op.url, opId: op.id });
+    funSentToast(r, op.label || 'Your picture');
+  },
+  async 'game-result'(op) {
+    const r = await api('challenge/game/offline', op.body);
+    toast(`Offline ${op.name}: ${fmtN(r.score)} (${r.detail}) — added to the leaderboard`);
+    phCache.delete(op.body.id);
+    if ($('challengesBody') && currentTab === 'challenges') loadChallenges?.();
+  },
+};
+async function obFlush() {
+  if (outbox.busy || !me?.token || !navigator.onLine) return obPaint();
+  outbox.busy = true;
+  try {
+    for (const op of await obAll()) {
+      try { await OB_RUN[op.kind]?.(op); await obDel(op.id); }
+      catch (e) {
+        if (isNetErr(e)) { op.tries++; await obPut(op); break; }                    // still offline / server busy: later
+        await obDel(op.id); toast(`${op.kind === 'game-result' ? `Offline ${op.name}` : op.label || 'Something you sent offline'}: ${e.message}`);
+      }
+    }
+  } catch {} finally { outbox.busy = false; obPaint(); }
+}
+async function obPaint() {
+  let n = 0; try { n = me?.token ? (await obAll()).length : 0; } catch {}
+  outbox.count = n;
+  const b = topBanner('outboxBanner');
+  b.classList.toggle('hidden', !n); if (!n) { clearInterval(outbox.timer); outbox.timer = 0; return; }
+  b.innerHTML = '';
+  const t = el('div', 'ab-text'); t.append(el('b', null, `${n} waiting to send`), el('small', null, navigator.onLine ? 'Sending…' : 'You’re offline — they’ll go when you’re back online'));
+  b.append(icoEl('clock', 'ab-ic'), t);
+  if (navigator.onLine) { const go = el('button', 'btn small', 'Retry'); go.type = 'button'; go.onclick = obFlush; b.append(go); }
+  if (!outbox.timer) outbox.timer = setInterval(obFlush, 30_000);
+}
+window.addEventListener('online', () => { obPaint(); obFlush(); });
+window.addEventListener('offline', obPaint);
+// try now; if it's the network that failed, put it in the outbox instead (→ true when queued)
+async function orQueue(run, op) {
+  if (navigator.onLine) { try { await run(); return false; } catch (e) { if (!isNetErr(e)) throw e; } }
+  await obAdd(op);
+  toast(navigator.onLine ? 'Bad network — it’ll be sent as soon as it can' : 'You’re offline — it’ll be sent when you’re back online');
+  return true;
+}
+
 /* ---------------- Hidden chats & privacy mode ---------------- */
 let privacyState = { hasPin: false }, hiddenOpen = false, leftAt = 0;
 async function loadPrivacy() { try { privacyState = await api('privacy/hidden', { room: 'general' }); } catch {} }
@@ -6508,7 +6589,8 @@ async function loadChallenges() {
   const body = $('challengesBody'); if (!body) return;
   $('chTitle').textContent = 'Challenges'; $('chSub').textContent = 'Step challenges for your team';
   $('newChallengeBtn').classList.remove('hidden');
-  let list; try { list = (await api('challenge/list', { room: 'general', today: localDay() })).challenges; } catch (e) { body.replaceChildren(el('p', 'empty-note', e.message)); return; }
+  let list; try { list = (await api('challenge/list', { room: 'general', today: localDay() })).challenges; store.setJson('ic-chl', list); }       // (kept for offline)
+  catch (e) { list = isNetErr(e) && store.json('ic-chl', null); if (!list) { body.replaceChildren(el('p', 'empty-note', e.message)); return; } }
   if (currentTab !== 'challenges' || chView.id) return;
   body.innerHTML = '';
   if (!list.length) {
@@ -6533,8 +6615,12 @@ async function openChallenge(id, keepScroll) {
   if (currentTab !== 'challenges') setTab('challenges');
   const body = $('challengesBody');
   if (!keepScroll) { body.innerHTML = ''; body.append(el('p', 'muted small empty-note', 'Loading…')); }
-  try { chView.data = await api('challenge/get', { room: 'general', id, all: chView.all, today: localDay(), tz: new Date().getTimezoneOffset() }); }
-  catch (e) { toast(e.message); closeLayer(chView.layer, () => { chView.id = null; loadChallenges(); }); return; }
+  try { chView.data = await api('challenge/get', { room: 'general', id, all: chView.all, today: localDay(), tz: new Date().getTimezoneOffset() }); store.setJson('ic-ch:' + id, chView.data); chView.offline = false; }
+  catch (e) {                     // offline: the page as it was last seen (today's game can still be played from a ticket)
+    const saved = isNetErr(e) && store.json('ic-ch:' + id, null);
+    if (!saved) { toast(e.message); closeLayer(chView.layer, () => { chView.id = null; loadChallenges(); }); return; }
+    chView.data = saved; chView.offline = true;
+  }
   renderChallenge(keepScroll);
 }
 function renderChallenge(keepScroll) {
@@ -6607,8 +6693,12 @@ function renderChallenge(keepScroll) {
     const mid = el('div', 'cg-mid'); mid.append(el('b', null, info.name), el('small', null, gt.best !== null ? `Best today ${fmtN(gt.best)} · ${gt.playsLeft} play${gt.playsLeft === 1 ? '' : 's'} left` : `${gt.playsLeft} play${gt.playsLeft === 1 ? '' : 's'} left today`));
     if (c.gameRecord) mid.append(el('small', 'cg-rec', `Record: ${c.gameRecord.uid === me.uid ? 'you' : c.gameRecord.name} · ${fmtN(c.gameRecord.score)}`));
     card.append(mid);
-    const pb = el('button', 'btn primary small', gt.playsLeft ? 'Play' : 'Done'); pb.type = 'button'; pb.disabled = !gt.playsLeft || !d.joined || c.status !== 'live';
+    const tk = cgTicketFor(c.id), offline = chView.offline || !navigator.onLine;
+    const pb = el('button', 'btn primary small', offline ? (tk ? 'Play offline' : 'Offline') : gt.playsLeft ? 'Play' : 'Done'); pb.type = 'button';
+    pb.disabled = offline ? !tk : !gt.playsLeft || !d.joined || c.status !== 'live';
     pb.onclick = () => playChallengeGame(c); card.append(pb); gs.append(card);
+    if (!offline && gt.playsLeft && d.joined && c.status === 'live') cgFetchTicket(c);        // a game ready for when the network goes
+    if (offline) gs.append(el('small', 'muted', tk ? 'You’re offline: this game counts when you’re back online.' : 'You’re offline — open this page once with a network to get a game ready to play offline.'));
     if (!d.joined) gs.append(el('small', 'muted', 'Join the challenge to play.'));
     body.append(gs);
   }
@@ -6920,12 +7010,34 @@ function cgClose(refresh = true) {
   clearInterval(cg.tick); clearTimeout(cg.timer); cg.done = true;
   if (refresh && cg.c) openChallenge(cg.c.id, true);
 }
+// Offline play: a ticket (picked up while online, kept per challenge for its day) lets a game run with no network
+const cgTicketFor = id => { const t = store.json('ic-cgt:' + id, null); return t?.day === localDay() ? t : null; };
+const cgTicketBusy = new Set();
+async function cgFetchTicket(c) {
+  if (cgTicketFor(c.id) || cgTicketBusy.has(c.id)) return;
+  cgTicketBusy.add(c.id);
+  try { const t = await api('challenge/game/ticket', { room: 'general', id: c.id, today: localDay() }); store.setJson('ic-cgt:' + c.id, t); } catch {} finally { cgTicketBusy.delete(c.id); }
+}
+// the same tiny random generator as the server (rock-paper-scissors offline: the computer's picks)
+function cgPrng(seed) { let a = seed >>> 0; return () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+const cgRpsBot = (seed, i) => Math.floor(cgPrng(seed * 31 + i * 7919 + 1)() * 3);
+const cgNorm = s => String(s || '').toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();   // the server's norm()
+async function cgHash(salt, a) { const b = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${salt}:${a}`)); return [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join('').slice(0, 20); }
 async function playChallengeGame(c) {
   const g = c.game, info = CG_INFO[g.kind];
   const yes = await popup({ icon: 'sparkles', title: info.name, text: `${info.how}\n\n${g.ptsPer} point${g.ptsPer === 1 ? '' : 's'} per ${info.unit}, ${g.mode === 'sum' ? 'all plays add up' : 'your best play of the day counts'}. Leaving a game uses up the play.`, ok: 'Start' });
   if (!yes) return;
-  let s; try { s = await api('challenge/game/start', { room: 'general', id: c.id, today: localDay() }); } catch (e) { return toast(e.message); }
-  cg.c = c; cg.s = s; cg.done = false;
+  let s, offline = false;
+  const tk = cgTicketFor(c.id);
+  if (!navigator.onLine && tk) offline = true;
+  else { try { s = await api('challenge/game/start', { room: 'general', id: c.id, today: localDay() }); } catch (e) { if (isNetErr(e) && tk) offline = true; else return toast(e.message); } }
+  if (offline) {                    // play the ticket here; its result goes to the outbox
+    store.del('ic-cgt:' + c.id);
+    s = { ...tk, offline: true };
+    if (s.items) { if (c.game.kind === 'emoji') s.puzzle = s.items[0]; else s.word = s.items[0]; }
+    toast('Playing offline — it counts when you’re back online');
+  }
+  cg.c = c; cg.s = s; cg.done = false; cg.off = offline ? { moves: [], t0: performance.now() } : null;
   document.activeElement?.blur?.();        // keys go to the game, not the button behind it
   const o = cgEl(); o.classList.remove('hidden'); o.innerHTML = '';
   cg.layer = pushLayer(() => cgClose());
@@ -6938,6 +7050,7 @@ const cgSfx = kind => playSfx(kind, cg.c?.game?.sounds?.[kind]);
 async function cgFinish(stage, payload) {
   if (cg.done) return; cg.done = true; clearInterval(cg.tick); clearTimeout(cg.timer);
   stage.innerHTML = ''; stage.append(el('p', 'cg-big', 'Checking…'));
+  if (cg.off) return cgFinishOffline(stage, payload);
   let r; try { r = await api('challenge/game/finish', { room: 'general', id: cg.c.id, sid: cg.s.sid, today: localDay(), ...payload }); } catch (e) { stage.replaceChildren(el('p', 'cg-msg', e.message)); return; }
   stage.innerHTML = '';
   const res = el('div', 'cg-result');
@@ -6951,6 +7064,20 @@ async function cgFinish(stage, payload) {
   res.append(btns); stage.append(res);
   if (navigator.vibrate) navigator.vibrate([30, 40, 30]);
 }
+// an offline game's end: its result waits in the outbox (checked and counted by the server when the network is back)
+async function cgFinishOffline(stage, payload) {
+  const info = CG_INFO[cg.c.game.kind], took = Math.round(performance.now() - cg.off.t0);
+  const body = { room: 'general', id: cg.c.id, sid: cg.s.sid, day: cg.s.day, today: localDay(), took, moves: cg.off.moves, ...payload };
+  await obAdd({ id: 'cg-' + cg.s.sid, kind: 'game-result', body, name: info.name });
+  setTimeout(obFlush, 500);
+  stage.innerHTML = '';
+  const res = el('div', 'cg-result');
+  res.append(icoEl('clock', 'cg-trophy'), el('small', null, 'Played offline'));
+  if (cg.off.score !== undefined) res.append(el('b', 'cg-score', fmtN(cg.off.score)));
+  res.append(el('p', 'muted', 'Saved on this phone. It’s checked and added to the leaderboard as soon as you’re back online.'));
+  const btns = el('div', 'cg-btns'); const done = el('button', 'btn primary', 'Done'); done.type = 'button'; done.onclick = () => closeLayer(cg.layer, () => cgClose()); btns.append(done);
+  res.append(btns); stage.append(res);
+}
 // Emoji Guess / Word Scramble: type answers against the clock; each one is checked on the server
 function cgGuess(stage, s) {
   const emoji = cg.c.game.kind === 'emoji'; let cur = emoji ? s.puzzle : s.word, score = 0, busy = false; const end = performance.now() + s.secs * 1000;
@@ -6963,9 +7090,21 @@ function cgGuess(stage, s) {
     if (emoji) { cat.textContent = cur.cat; big.textContent = cur.emoji; hint.textContent = `${cur.words} word${cur.words > 1 ? 's' : ''}, ${cur.letters} letters`; }
     else { cat.textContent = `Word ${cur.i + 1}`; big.replaceChildren(...cur.letters.toUpperCase().split('').map(ch => el('span', null, ch))); hint.textContent = `${cur.len} letters`; }
   };
+  // offline: the guess is checked against the ticket's fingerprints (never the answers); the server re-checks on sync
+  let oi = 0, oscore = 0;
+  const offlineMove = async extra => {
+    cg.off.moves.push(extra.skip ? { skip: true } : { guess: extra.guess });
+    const n = s.items.length;
+    if (extra.skip) { oi++; return { correct: false, answer: '', score: oscore, over: oi >= n, next: s.items[oi] || null }; }
+    const g = cgNorm(extra.guess), hs = s.hashes[oi] || [];
+    const ok = hs.includes(await cgHash(s.salt, g)) || hs.includes(await cgHash(s.salt, g.replace(/^the /, '')));
+    if (!ok) return { correct: false, tryAgain: true, score: oscore, hint: null, msg: 'Not quite — try again (hints need a network)' };
+    oscore++; oi++; cg.off.score = oscore;
+    return { correct: true, answer: extra.guess.trim(), score: oscore, over: oi >= n, next: s.items[oi] || null };
+  };
   const send = async extra => {
     if (busy || cg.done) return; busy = true;
-    let r; try { r = await api('challenge/game/move', { room: 'general', id: cg.c.id, sid: s.sid, today: localDay(), ...extra }); } catch (e) { busy = false; fb.textContent = e.message; return; }
+    let r; try { r = s.offline ? await offlineMove(extra) : await api('challenge/game/move', { room: 'general', id: cg.c.id, sid: s.sid, today: localDay(), ...extra }); } catch (e) { busy = false; fb.textContent = e.message; return; }
     busy = false; if (cg.done) return;
     score = r.score ?? score; cnt.textContent = score;
     if (r.tryAgain) {           // stay on this puzzle: say how close it was, shake, clear for a new try
@@ -6976,7 +7115,7 @@ function cgGuess(stage, s) {
       if (!r.hint) inp.value = ''; inp.focus(); if (r.hint) inp.select(); return;
     }
     if (r.correct) cgSfx('right');
-    fb.className = 'cg-fb ' + (r.correct ? 'good' : ''); fb.textContent = r.correct ? `Yes! ${r.answer}` : r.answer ? `It was: ${r.answer}` : '';
+    fb.className = 'cg-fb ' + (r.correct ? 'good' : ''); fb.textContent = r.correct ? `Yes! ${r.answer}` : r.answer ? `It was: ${r.answer}` : s.offline && !r.correct ? 'Skipped' : '';
     if (r.over || !r.next) return cgFinish(stage, {});
     cur = r.next; inp.value = ''; inp.classList.remove('wrong'); show(); inp.focus();
   };
@@ -6998,7 +7137,13 @@ function cgRps(stage, s) {
     const b = el('button', 'cg-rps-btn'); b.type = 'button'; b.append(el('span', null, art[k]), el('small', null, names[k]));
     b.onclick = async () => {
       if (busy || cg.done) return; busy = true; you.textContent = art[k]; bot.textContent = '…'; bot.classList.add('shake');
-      let r; try { r = await api('challenge/game/move', { room: 'general', id: cg.c.id, sid: s.sid, today: localDay(), choice: k }); } catch (e) { busy = false; res.textContent = e.message; return; }
+      let r;
+      if (s.offline) {                 // offline: the computer's pick comes from the ticket (the server replays the same picks)
+        const o = cg.off, round = o.moves.length, b = cgRpsBot(s.seed, round), you = ['rock', 'paper', 'scissors'].indexOf(k);
+        const out = you === b ? 'draw' : (you - b + 3) % 3 === 1 ? 'win' : 'lose';
+        o.moves.push({ choice: k }); o.score = (o.score || 0) + (out === 'win' ? 2 : out === 'draw' ? 1 : 0);
+        r = { bot: ['rock', 'paper', 'scissors'][b], result: out, score: o.score, round: round + 1, over: round + 1 >= s.rounds };
+      } else { try { r = await api('challenge/game/move', { room: 'general', id: cg.c.id, sid: s.sid, today: localDay(), choice: k }); } catch (e) { busy = false; res.textContent = e.message; return; } }
       await new Promise(ok => setTimeout(ok, 450)); bot.classList.remove('shake'); bot.textContent = art[r.bot];
       if (r.result !== 'draw') cgSfx(r.result === 'win' ? 'right' : 'wrong');
       res.className = 'cg-fb ' + (r.result === 'win' ? 'good' : r.result === 'lose' ? 'bad' : '');
