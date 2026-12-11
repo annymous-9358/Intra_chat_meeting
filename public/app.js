@@ -6941,9 +6941,13 @@ function openChallengeForm(old) {
   }
   gk.value = old?.game?.kind || ''; field('Daily mini-game', gk);
   const gBox = el('div', 'ch-game-opts');
-  const gPer = inp('number', old?.game?.perDay ?? 3, { min: 1, max: 10 }), gPts = inp('number', old?.game?.ptsPer ?? 2, { min: 0.01, step: 0.01 });
+  const gPer = inp('number', old?.game?.perDay ?? 3, { min: 1, max: CG_PER_DAY_MAX, step: 1, inputMode: 'numeric' }), gPts = inp('number', old?.game?.ptsPer ?? 2, { min: 0.01, step: 0.01 });
   const gMode = el('select'); gMode.append(Object.assign(document.createElement('option'), { value: 'best', textContent: 'Best play of the day' }), Object.assign(document.createElement('option'), { value: 'sum', textContent: 'All plays add up' })); gMode.value = old?.game?.mode || 'best';
   const g2 = el('div', 'ch-grid2'); const gl1 = el('label', 'field'); gl1.append(el('span', null, 'Plays per day'), gPer); const gl2 = el('label', 'field'); gl2.append(el('span', null, 'Points per score'), gPts); g2.append(gl1, gl2);
+  const gPerErr = el('small', 'field-err hidden');
+  const perBad = () => { const v = gPer.value.trim(), n = Number(v); return !v ? 'Enter plays per day (1–' + CG_PER_DAY_MAX + ')' : !Number.isInteger(n) || n < 1 ? 'Plays per day must be a whole number, at least 1' : n > CG_PER_DAY_MAX ? `Max ${CG_PER_DAY_MAX} plays per day` : ''; };
+  const paintPer = () => { const m = gk.value ? perBad() : ''; gPerErr.textContent = m; gPerErr.classList.toggle('hidden', !m); gPer.classList.toggle('bad', !!m); gPer.setAttribute('aria-invalid', m ? 'true' : 'false'); return m; };
+  gPer.oninput = paintPer; gl1.append(gPerErr);
   const gl3 = el('label', 'field'); gl3.append(el('span', null, 'What counts'), gMode);
   const gHint = el('small', 'muted ch-hint');
   const gSounds = { wrong: 'fahh', right: 'crore', ...(old?.game?.sounds || {}) };
@@ -6964,12 +6968,13 @@ function openChallengeForm(old) {
   tMin.oninput = tSec.oninput = () => { gSecs = (Math.max(0, +tMin.value || 0)) * 60 + Math.max(0, +tSec.value || 0); paintGame(); };
   gTime.append(el('span', null, 'Time per game'), tChips, tCustom);
   gBox.append(g2, gTime, gl3, gl4, gHint); f.append(gBox);
-  const paintGame = () => { gBox.classList.toggle('hidden', !gk.value); paintTime(); if (gk.value) gHint.textContent = `${cgHow({ kind: gk.value, secs: CG_SECS[gk.value] ? gSecs : null })} e.g. ${gPts.value || 0} pts per ${CG_INFO[gk.value].unit}.`; };
+  const paintGame = () => { gBox.classList.toggle('hidden', !gk.value); paintTime(); paintPer(); if (gk.value) gHint.textContent = `${cgHow({ kind: gk.value, secs: CG_SECS[gk.value] ? gSecs : null })} e.g. ${gPts.value || 0} pts per ${CG_INFO[gk.value].unit}.`; };
   gk.onchange = () => { if (gk.value !== old?.game?.kind) { gSecs = null; tCustom.dataset.on = ''; tMin.value = tSec.value = ''; } if (gk.value && !old?.game) gPts.value = { math: 2, reaction: 0.05, memory: 5, bubbles: 1, dash: 0.5, stack: 3, emoji: 5, scramble: 3, rps: 2, ttt: 3 }[gk.value]; paintGame(); }; gPts.oninput = paintGame; paintGame();
   const err = el('p', 'error'); const save = el('button', 'btn primary block', old ? 'Save changes' : 'Create challenge'); save.type = 'submit';
   f.append(err, save);
   f.onsubmit = async e => {
     e.preventDefault(); err.textContent = '';
+    if (gk.value && paintPer()) { err.textContent = paintPer(); gPer.focus(); return; }
     if (CG_SECS[gk.value] && gSecs && !(gSecs >= 15 && gSecs <= 600)) { err.textContent = 'Time per game must be between 15 seconds and 10 minutes'; return; }
     save.disabled = true;
     try {
@@ -7023,6 +7028,7 @@ const cgClk = (c, ms) => { const t = cgFmtT(ms); if (c.textContent !== t) { c.te
 const cgSecsText = n => n % 60 === 0 ? `${n / 60} min` : n > 60 ? `${Math.floor(n / 60)} min ${n % 60} s` : `${n} seconds`;
 // the "how it works" line with this challenge's own time
 const cgHow = g => g.secs ? CG_INFO[g.kind].how.replace(/in \d+ seconds/, 'in ' + cgSecsText(g.secs)) : CG_INFO[g.kind].how;
+const CG_PER_DAY_MAX = 20;
 const CG_SECS = { math: 60, bubbles: 30, emoji: 90, scramble: 75 };
 function cgEl() {
   let o = $('cgPlay'); if (o) return o;

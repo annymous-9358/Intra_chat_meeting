@@ -101,8 +101,12 @@ const exp = res.filter(r => r === 'X').length * 3 + res.filter(r => r === 'draw'
   let x = m.get(`cgs/${d.sid}`); ok(x.n === 48, 'a longer game gets more words (20 per 75 s)');
   x.at -= 120_000; m.set(`cgs/${d.sid}`, x);
   [, d] = await call('challenge/game/move', { id: cid, sid: d.sid, skip: true, today }, H); ok(!d.over, 'still playing at 2 min of a 3-min game');
-  [cid, g] = await mkT('emoji', 5); ok(g.secs === 15, 'too short → 15 s');
-  [cid, g] = await mkT('math', 5000); ok(g.secs === 600, 'too long → 10 min');
+  [s, d] = await call('challenge/create', { title: 'Short', publishAt: ymd(-1), start: ymd(-1), end: ymd(5), today, activity: { per: 'day', target: 8000, every: 1000, points: 5 }, tasks: [], game: { kind: 'emoji', secs: 5 } }, K); ok(s === 400 && /15 seconds/.test(d.error), 'too short a time is refused');
+  [s, d] = await call('challenge/create', { title: 'Long', publishAt: ymd(-1), start: ymd(-1), end: ymd(5), today, activity: { per: 'day', target: 8000, every: 1000, points: 5 }, tasks: [], game: { kind: 'math', secs: 5000 } }, K); ok(s === 400 && /10 minutes/.test(d.error), 'too long a time is refused');
+  for (const [pd, okay] of [[20, true], [21, false], [0, false], [2.5, false]]) {
+    [s, d] = await call('challenge/create', { title: 'PD ' + pd, publishAt: ymd(-1), start: ymd(-1), end: ymd(5), today, activity: { per: 'day', target: 8000, every: 1000, points: 5 }, tasks: [], game: { kind: 'math', perDay: pd } }, K);
+    ok(okay ? s === 200 && d.challenge.game.perDay === 20 : s === 400 && /1 to 20/.test(d.error), `plays per day ${pd}: ${okay ? 'allowed' : 'refused'}`); }
+  [s, d] = await call('challenge/create', { title: 'PD none', publishAt: ymd(-1), start: ymd(-1), end: ymd(5), today, activity: { per: 'day', target: 8000, every: 1000, points: 5 }, tasks: [], game: { kind: 'math' } }, K); ok(d.challenge.game.perDay === 3, 'no plays per day → 3');
   [cid, g] = await mkT('bubbles', 45); [, d] = await call('challenge/game/start', { id: cid, today }, H); const sid2 = d.sid; ok(d.secs === 45, 'bubbles: custom time');
   x = m.get(`cgs/${sid2}`); x.at -= 60_000; m.set(`cgs/${sid2}`, x);
   [s] = await call('challenge/game/finish', { id: cid, sid: sid2, score: 60, today }, H); ok(s === 200, 'a 45-s bubble round lasting 60 s is still accepted (grace)');

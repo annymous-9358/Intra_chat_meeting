@@ -10,7 +10,13 @@ run(async browser => {
   expect(await A.isVisible('.ch-gtime') && /1m 15s ·\sdefault/.test(await A.textContent('.ch-gtime .gs-chips')), 'word scramble shows time per game (75 s default)');
   await A.click('.ch-gtime .chip-btn:has-text("Custom")'); await A.fill('.ch-gtime-custom input >> nth=0', '2'); await A.fill('.ch-gtime-custom input >> nth=1', '30');
   expect(/in 2 min 30 s/.test(await A.textContent('.ch-game-opts .ch-hint')), 'the how-it-works hint uses the custom time');
+  await A.fill('.ch-game-opts .ch-grid2 input >> nth=0', '25'); await A.waitForTimeout(100);
+  expect((await A.textContent('.ch-game-opts .field-err')) === 'Max 20 plays per day', 'plays per day over 20 shows an error at once');
   await A.screenshot({ path: OUT + '/game-time-picker.png' });
+  await A.click('#challengeSheet button[type=submit]'); await A.waitForTimeout(300);
+  expect(/Max 20 plays per day/.test(await A.textContent('#challengeSheet p.error')) && await A.isVisible('#challengeSheet[open]'), 'saving with 25 plays per day is blocked');
+  await A.fill('.ch-game-opts .ch-grid2 input >> nth=0', '20'); await A.waitForTimeout(100);
+  expect(await A.locator('.ch-game-opts .field-err.hidden').count() === 1, '20 plays per day is fine');
   await A.selectOption('#challengeSheet select >> nth=' + await A.evaluate(() => [...document.querySelectorAll('#challengeSheet select')].findIndex(s => [...s.options].some(o => o.value === 'scramble'))), 'rps');
   expect(!(await A.isVisible('.ch-gtime')), 'untimed games have no time picker');
   await A.keyboard.press('Escape'); await A.waitForTimeout(300);

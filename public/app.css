@@ -1719,6 +1719,8 @@ dialog.sheet.closing::backdrop { animation: backdrop-out .22s ease forwards; }
 @keyframes cgClockPulse { 50% { transform: scale(1.08); } }
 @media (prefers-reduced-motion: reduce) { .cg-clock.low { animation: none; } }
 .ch-gtime .gs-chips { margin-top: 6px; }
+.field-err { display: block; margin-top: 4px; color: #e5484d; font-size: 13px; font-weight: 600; }
+.field input.bad, .ch-sheet .ch-form .ch-ctl.ch-ctl.bad, .ch-sheet .ch-form .ch-ctl.ch-ctl.bad:focus { border-color: #e5484d; box-shadow: 0 0 0 3px rgba(229, 72, 77, .2); }
 .ch-gtime-custom { display: flex; align-items: center; gap: 6px; margin-top: 8px; }
 .field .ch-gtime-custom input { width: 84px; flex: 0 0 84px; } .ch-gtime-custom span { color: var(--muted); font-size: 14px; }
 .cg-q { font-size: 44px; font-weight: 800; letter-spacing: -.02em; }
