@@ -8,7 +8,7 @@ let answer = () => ({ reply: 'Hi', end: false }), stop = 'end_turn';
 const fake = { beta: { messages: { create: async req => { asked.push(req); return { stop_reason: stop, content: [{ type: 'text', text: JSON.stringify(answer(req)) }] }; } } } };
 let opts = { aiClient: fake, pushSender: async (sub, payload) => sent.push({ to: sub.endpoint.split('/').pop(), ...JSON.parse(payload) }) };
 const call = async (route, body = {}, u) => { const r = await handle(new Request('https://x/api/' + route, { method: 'POST', headers: { authorization: 'Bearer ' + u.token, 'x-chat-device': (u.uid + 'a'.repeat(40)).slice(0, 32).replace(/[^a-f0-9]/g, 'b') }, body: JSON.stringify(body) }), store, opts); return [r.status, await r.json()]; };
-const signup = async (un, name) => { const r = await handle(new Request('https://x/api/auth/signup', { method: 'POST', body: JSON.stringify({ username: un, name, password: 'secret1' }) }), store, opts); const d = await r.json(); return { token: d.token, uid: d.user.uid }; };
+const signup = async (un, name) => { const r = await handle(new Request('https://x/api/auth/signup', { method: 'POST', body: JSON.stringify({ username: un, name, password: 'quiet-river-42' }) }), store, opts); const d = await r.json(); return { token: d.token, uid: d.user.uid }; };
 const K = await signup('kunik', 'Kunik'), S = await signup('sejal', 'Sejal'), C = await signup('chin', 'Chin');
 await call('push/subscribe', { subscription: { endpoint: 'https://push.example/s', keys: { p256dh: 'p'.repeat(87), auth: 'a'.repeat(22) } } }, S);
 await call('friends/request', { uid: S.uid }, K); await call('friends/respond', { uid: K.uid, accept: true }, S);

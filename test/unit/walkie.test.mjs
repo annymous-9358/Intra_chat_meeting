@@ -6,7 +6,7 @@ const store = { list: async p => [...m.keys()].filter(k => k.startsWith(p)), get
 const opts = { pushSender: async () => {} };
 const call = async (route, body = {}, u) => { const r = await handle(new Request('https://x/api/' + route, { method: 'POST', headers: { authorization: 'Bearer ' + u.token }, body: JSON.stringify({ room: 'general', ...body }) }), store, opts); return [r.status, await r.json()]; };
 const chunk = async (u, talkId, seq, final, bytes) => { const r = await handle(new Request('https://x/api/talk/chunk', { method: 'POST', headers: { authorization: 'Bearer ' + u.token, 'x-chat-room': 'general', 'x-talk-id': talkId, 'x-talk-seq': String(seq), ...(final ? { 'x-talk-final': '1' } : {}) }, body: bytes }), store, opts); return [r.status, await r.json()]; };
-const signup = async n => { const r = await handle(new Request('https://x/api/auth/signup', { method: 'POST', body: JSON.stringify({ username: n, name: n, password: 'secret1' }) }), store, opts); const d = await r.json(); return { token: d.token, uid: d.user.uid }; };
+const signup = async n => { const r = await handle(new Request('https://x/api/auth/signup', { method: 'POST', body: JSON.stringify({ username: n, name: n, password: 'quiet-river-42' }) }), store, opts); const d = await r.json(); return { token: d.token, uid: d.user.uid }; };
 const A = await signup('asha'), B = await signup('ravi');
 const webm = Buffer.concat([Buffer.from([0x1a, 0x45, 0xdf, 0xa3]), Buffer.alloc(200, 7)]);
 let s, d;

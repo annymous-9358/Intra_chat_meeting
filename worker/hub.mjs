@@ -9,6 +9,11 @@ export class RoomHub {
   }
   async fetch(req) {
     const url = new URL(req.url);
+    if (url.pathname === '/notify-users') {           // the lobby: tell just these people's sockets
+      const { uids = [], msg } = await req.json();
+      for (const uid of uids) for (const ws of this.ctx.getWebSockets(uid)) { try { ws.send(msg); } catch {} }
+      return new Response('ok');
+    }
     if (url.pathname === '/notify') {
       const msg = await req.text();
       for (const ws of this.ctx.getWebSockets()) { try { ws.send(msg); } catch {} }
@@ -16,7 +21,8 @@ export class RoomHub {
     }
     if (req.headers.get('upgrade')?.toLowerCase() === 'websocket') {
       const [client, server] = Object.values(new WebSocketPair());
-      this.ctx.acceptWebSocket(server);
+      const tag = req.headers.get('x-hub-tag');       // the lobby tags each socket with its person
+      this.ctx.acceptWebSocket(server, tag && /^[a-f0-9]{24}$/.test(tag) ? [tag] : []);
       return new Response(null, { status: 101, webSocket: client });
     }
     return new Response('Not found', { status: 404 });

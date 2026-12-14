@@ -301,6 +301,9 @@ function linkIntent() {
   const h = location.hash;
   if (h === '#/walkie') return { room: store.get('ic-room') || 'general', act: 'walkie' };
   if (h === '#/new') return { act: 'new' };
+  { const m = h.match(/^#\/reset\/([a-f0-9]{18})$/); if (m) return { act: 'reset', id: m[1] }; }
+  if (h.startsWith('#/security')) return { act: 'security', sid: new URLSearchParams(h.split('?')[1] || '').get('s') };
+  { const m = h.match(/^#\/f\/([A-Za-z0-9]{8})$/); if (m) return { act: 'finvite', code: m[1] }; }
   if (h === '#/friends') return { act: 'friends' };
   if (h === '#/stories') return { act: 'stories' };
   if (h === '#/hidden') return { act: 'hidden' };
@@ -325,6 +328,9 @@ function navTo(url) {
 }
 function runIntent(intent) {
   if (!intent) return;
+  if (intent.act === 'reset') { history.replaceState(history.state, '', location.pathname); resetAsked.delete(intent.id); return checkResetRequest(intent.id); }
+  if (intent.act === 'security') { history.replaceState(history.state, '', location.pathname); setTab('settings'); return openDevices(intent.sid); }
+  if (intent.act === 'finvite') { history.replaceState(history.state, '', location.pathname); store.set('ic-finv', intent.code); return acceptFriendInvite(); }
   if (intent.act === 'new') { history.replaceState(history.state, '', location.pathname); return openNewGroup(); }
   if (intent.act === 'call') { history.replaceState(history.state, '', location.pathname); return callIntent(intent); }      // from a call notification
   if (intent.act === 'profile') { history.replaceState(history.state, '', location.pathname); setTab('friends'); return showProfile(intent.uid); }
@@ -370,20 +376,37 @@ function applyIntent() {
 }
 
 /* ---------------- Sign in / create account ---------------- */
-let authMode = 'login';
+let authMode = 'login', finvFrom = null;
+// a friend's invite link (#/f/<code>): say who invited you, then make you friends once you're in
+async function paintFriendInvite() {
+  const code = store.get('ic-finv'); if (!code) return;
+  try { finvFrom = await api('auth/invite-info', { code }); setAuthMode(authMode); } catch { finvFrom = null; }
+}
+async function acceptFriendInvite() {
+  const code = store.get('ic-finv'); if (!code) return;
+  try {
+    const d = await api('friends/invite-accept', { code }); store.del('ic-finv'); finvFrom = null;
+    if (d.self) return toast('That’s your own invite link — share it with friends');
+    await loadFriends();
+    const yes = await popup({ icon: 'userCheck', title: d.already ? `You and ${d.friend.name} are already friends` : `You and ${d.friend.name} are now friends`, text: `Say hi to @${d.friend.username}?`, ok: 'Message', cancel: 'Later' });
+    if (yes) openDm(d.friend.uid);
+  } catch (e) { if (e.code !== 'auth') { store.del('ic-finv'); toast(e.message); } }
+}
 function setAuthMode(mode) {
   authMode = mode;
   const signup = mode === 'signup';
   $('tabLogin').classList.toggle('on', !signup); $('tabLogin').setAttribute('aria-selected', String(!signup));
   $('tabSignup').classList.toggle('on', signup); $('tabSignup').setAttribute('aria-selected', String(signup));
   document.querySelectorAll('.signup-only').forEach(n => n.classList.toggle('hidden', !signup));
+  document.querySelectorAll('.login-only').forEach(n => n.classList.toggle('hidden', signup));
   $('password').autocomplete = signup ? 'new-password' : 'current-password';
-  $('password').placeholder = signup ? 'At least 6 characters' : 'Your password';
+  $('password').placeholder = signup ? 'At least 8 characters' : 'Your password';
   $('loginBtn').textContent = signup ? 'Create account' : 'Sign in';
   const inv = linkedRoom();
   $('welcomeTitle').textContent = inv ? 'You’re invited to a group' : signup ? 'Create your account' : 'Welcome back';
   $('welcomeText').textContent = inv ? (signup ? 'Create an account and you’ll go straight into the chat.' : 'Sign in and you’ll go straight into the chat.')
     : signup ? 'Pick a username and the name people will see.' : 'Sign in to your Intra Chat account.';
+  if (!inv && finvFrom) { $('welcomeTitle').textContent = `${finvFrom.name} invited you`; $('welcomeText').textContent = signup ? `Create an account and you and @${finvFrom.username} will be friends straight away.` : `Sign in and you and @${finvFrom.username} will be friends straight away.`; }
   $('authSwitch').innerHTML = '';
   const b = document.createElement('button'); b.type = 'button'; b.className = 'link-btn'; b.textContent = signup ? 'Sign in' : 'Create an account';
   b.onclick = () => setAuthMode(signup ? 'login' : 'signup');
@@ -403,15 +426,189 @@ $('loginForm').onsubmit = async e => {
   if (!password) return fail('Enter your password', 'password');
   $('loginBtn').disabled = true; $('err').textContent = '';
   try {
-    const d = await api('auth/' + authMode, { username, password, name });
-    me.token = d.token; store.set('ic-token', d.token);
-    Object.assign(me, d.user); store.set('ic-user', JSON.stringify(d.user));
-    $('password').value = '';
-    enterApp();
-    if (authMode === 'signup') toast(`Welcome, ${d.user.name}!`);
+    const d = await api('auth/' + authMode, { username, password, name, app: nativeApp() || undefined });
+    signedIn(d, authMode === 'signup');
   } catch (err) { fail(err.message, { username: 'username', name: 'name', password: 'password' }[err.field]); }
   finally { $('loginBtn').disabled = false; }
 };
+function signedIn(d, welcome = false) {
+  me.token = d.token; store.set('ic-token', d.token);
+  Object.assign(me, d.user); store.set('ic-user', JSON.stringify(d.user));
+  $('password').value = '';
+  enterApp();
+  if (welcome) toast(`Welcome, ${d.user.name}!`);
+}
+/* ---------------- Sign in with Google ---------------- */
+// Android app: the phone's own Google account picker (GoogleSignIn plugin). Website: Google's sign-in button.
+let googleCfg = null;
+async function googleSetup() {
+  if (googleCfg === null) { try { googleCfg = (await api('auth/config')).googleClientId || ''; } catch { googleCfg = ''; return; } }
+  $('googleBox').classList.toggle('hidden', !googleCfg);
+  if (googleCfg && me.account && renderSettings) renderSettings();
+}
+let gsiLoad = null;
+const loadGsi = () => gsiLoad ||= new Promise((res, rej) => { const sc = document.createElement('script'); sc.src = 'https://accounts.google.com/gsi/client'; sc.async = true; sc.onload = res; sc.onerror = () => { gsiLoad = null; rej(new Error('Couldn’t reach Google — check your connection')); }; document.head.append(sc); });
+// → a Google ID token (or null when the person closed it)
+async function googleCredential() {
+  if (!googleCfg) throw new Error('Google sign-in isn’t available yet');
+  if (nativeApp()) {
+    try { return (await window.Capacitor.nativePromise('GoogleSignIn', 'signIn', { clientId: googleCfg })).idToken; }
+    catch (e) { if (e.code === 'cancelled' || /cancel/i.test(e.message)) return null; throw new Error(e.message || 'Google sign-in failed'); }
+  }
+  await loadGsi();
+  return new Promise(res => {
+    const dlg = el('dialog', 'sheet g-sheet'); dlg.setAttribute('aria-label', 'Continue with Google');
+    const inner = el('div', 'sheet-inner'); const head = el('header', 'sheet-head'); const x = el('button', 'icon-btn'); x.type = 'button'; x.setAttribute('aria-label', 'Close'); x.innerHTML = svgFor('x'); x.onclick = () => dlg.close();
+    head.append(el('h2', null, 'Continue with Google'), x); const slot = el('div', 'g-slot');
+    inner.append(head, el('p', 'muted small', 'Choose your Google account. Intra Chat only gets your name and email address.'), slot); dlg.append(inner);
+    let token = null;
+    window.google.accounts.id.initialize({ client_id: googleCfg, callback: r => { token = r.credential; dlg.close(); }, ux_mode: 'popup', itp_support: true });
+    document.body.append(dlg); dlg.addEventListener('close', () => { dlg.remove(); res(token); }); dlg.showModal();
+    window.google.accounts.id.renderButton(slot, { theme: 'outline', size: 'large', text: 'continue_with', shape: 'pill', width: Math.min(320, slot.clientWidth || 300) });
+  });
+}
+$('googleBtn').onclick = async () => {
+  const b = $('googleBtn'); b.disabled = true; $('err').textContent = '';
+  try {
+    const credential = await googleCredential(); if (!credential) return;
+    const d = await api('auth/google', { credential, app: nativeApp() || undefined });
+    if (!d.needUsername) { me.account = d.account; return signedIn(d); }
+    pickGoogleUsername(d);
+  } catch (e) { $('err').textContent = e.message; }
+  finally { b.disabled = false; }
+};
+// first time with Google: choose the @username people will find you by
+function pickGoogleUsername(g) {
+  const dlg = el('dialog', 'sheet g-sheet'); dlg.setAttribute('aria-label', 'Choose a username');
+  const inner = el('div', 'sheet-inner'); const head = el('header', 'sheet-head'); head.append(el('h2', null, 'Almost there'));
+  const u = el('input'); u.value = g.suggestion; u.maxLength = 20; u.autocapitalize = 'none'; u.spellcheck = false;
+  const n = el('input'); n.value = g.name; n.maxLength = 24;
+  const fl = (label, i) => { const l = el('label', 'field'); l.append(el('span', null, label), i); return l; };
+  const err = el('p', 'error'), go = el('button', 'btn primary block', 'Create account'); go.type = 'submit';
+  const f = el('form'); f.append(fl('Username', u), fl('Your name', n), el('p', 'muted small', 'Friends find you by your username. You can add a password later in Settings.'), err, go);
+  u.oninput = () => { const c = u.value.toLowerCase().replace(/^@/, '').replace(/\s/g, ''); if (c !== u.value) u.value = c; };
+  f.onsubmit = async e => { e.preventDefault(); err.textContent = ''; go.disabled = true;
+    try { const d = await api('auth/google-signup', { ticket: g.ticket, username: u.value.trim(), name: n.value.trim(), app: nativeApp() || undefined }); me.account = d.account; dlg.close(); signedIn(d, true); }
+    catch (e2) { err.textContent = e2.message; go.disabled = false; if (e2.field === 'username') u.focus(); } };
+  inner.append(head, el('p', 'muted', `Signed in with Google as ${g.email}.`), f); dlg.append(inner);
+  document.body.append(dlg); dlg.addEventListener('close', () => dlg.remove()); dlg.showModal(); setTimeout(() => u.select(), 50);
+}
+async function linkGoogle() {
+  if (me.account?.google) {
+    const ok = await popup({ icon: 'link', title: 'Google account', text: `Linked to ${me.account.google.email}. You can sign in with Google on any device.${me.account.hasPassword ? '' : '\n\nSet a password first if you want to unlink it.'}`, ok: me.account.hasPassword ? 'Unlink' : 'OK', cancel: me.account.hasPassword ? 'Keep' : '', danger: me.account.hasPassword });
+    if (!ok || !me.account.hasPassword) return;
+    try { me.account = (await api('auth/google-unlink')).account; renderSettings(); toast('Google unlinked'); } catch (e) { toast(e.message); }
+    return;
+  }
+  try { const credential = await googleCredential(); if (!credential) return; me.account = (await api('auth/google', { credential, link: true })).account; renderSettings(); toast(`Linked to ${me.account.google.email} — you can now sign in with Google`); }
+  catch (e) { toast(e.message); }
+}
+/* ---------------- Forgot password ---------------- */
+// 1) approve on a phone that's signed in (it gets a notification), then set a new password here;
+// 2) or use one of your recovery codes
+$('forgotBtn').onclick = () => openForgot($('username').value.trim());
+async function openForgot(username = '') {
+  const dlg = el('dialog', 'sheet forgot-sheet'); dlg.setAttribute('aria-label', 'Forgot password');
+  let req = null, timer = 0;
+  const stop = () => clearTimeout(timer);
+  const frame = (title, ...kids) => {
+    const inner = el('div', 'sheet-inner'); dlg.replaceChildren(inner);
+    const head = el('header', 'sheet-head'); const x = el('button', 'icon-btn'); x.type = 'button'; x.setAttribute('aria-label', 'Close'); x.innerHTML = svgFor('x'); x.onclick = () => dlg.close();
+    head.append(el('h2', null, title), x); inner.append(head, ...kids); return inner;
+  };
+  const field = (label, input) => { const l = el('label', 'field'); l.append(el('span', null, label), input); return l; };
+  const pwInput = () => { const i = el('input'); i.type = 'password'; i.autocomplete = 'new-password'; i.maxLength = 128; i.placeholder = 'At least 8 characters'; return i; };
+  const done = d => { dlg.close(); signedIn(d); toast('Password changed — you’re signed in'); };
+  const stepName = () => {
+    const u = el('input'); u.autocomplete = 'username'; u.autocapitalize = 'none'; u.spellcheck = false; u.maxLength = 21; u.placeholder = 'e.g. priya'; u.value = username;
+    const err = el('p', 'error'); const go = el('button', 'btn primary block', 'Continue'); go.type = 'submit';
+    const f = el('form'); f.append(field('Your username', u), err, go);
+    f.onsubmit = async e => { e.preventDefault(); err.textContent = ''; if (!u.value.trim()) return u.focus(); go.disabled = true;
+      try { username = u.value.trim().replace(/^@/, '').toLowerCase(); req = await api('auth/reset-request', { username, app: nativeApp() || undefined }); req.devices ? stepWait() : stepCode(true); }
+      catch (e2) { err.textContent = e2.message; go.disabled = false; if (e2.code === 'rate') { const c = el('button', 'link-btn', 'Use a recovery code'); c.type = 'button'; c.onclick = () => stepCode(); err.append(' ', c); } } };
+    frame('Forgot password', el('p', 'muted', 'Enter your username. We’ll ask your phone (where you’re still signed in) to approve a new password.'), f);
+    setTimeout(() => u.focus(), 50);
+  };
+  const stepWait = () => {
+    const sp = el('div', 'fp-wait'); sp.append(el('span', 'spin'), el('b', null, 'Waiting for approval…'));
+    const alt = el('button', 'link-btn', 'Use a recovery code instead'); alt.type = 'button'; alt.onclick = () => { stop(); stepCode(); };
+    frame('Check your phone', el('p', 'muted', `We sent a request to ${req.devices === 1 ? 'your signed-in device' : `your ${req.devices} signed-in devices`}. Open Intra Chat there and tap Approve. (No notification? Just open the app — it will ask.)`), sp, alt);
+    const tick = async () => {
+      try { const st = (await api('auth/reset-status', { id: req.id, secret: req.secret })).status;
+        if (st === 'approved') return stepNew();
+        if (st === 'denied') return frame('Request denied', el('p', 'muted', 'The reset was denied on your phone. If that wasn’t you, your account is safe.'), retryBtn());
+        if (st === 'expired') return frame('Request expired', el('p', 'muted', 'Nobody approved it within 15 minutes.'), retryBtn());
+      } catch {}
+      timer = setTimeout(tick, 3000);
+    };
+    timer = setTimeout(tick, 2500);
+  };
+  const retryBtn = () => { const b = el('button', 'btn primary block', 'Try again'); b.type = 'button'; b.onclick = stepName; return b; };
+  const stepNew = () => {
+    const p1 = pwInput(), err = el('p', 'error'), go = el('button', 'btn primary block', 'Set new password'); go.type = 'submit';
+    const f = el('form'); f.append(field('New password', p1), err, go);
+    f.onsubmit = async e => { e.preventDefault(); err.textContent = ''; if (p1.value.length < 8) { err.textContent = 'Use at least 8 characters'; return p1.focus(); } go.disabled = true;
+      try { done(await api('auth/reset-complete', { id: req.id, secret: req.secret, newPassword: p1.value, app: nativeApp() || undefined })); } catch (e2) { err.textContent = e2.message; go.disabled = false; } };
+    frame('Approved — new password', el('p', 'muted', 'Choose a new password. Your other devices will be signed out (except the phone that approved).'), f);
+    setTimeout(() => p1.focus(), 50);
+  };
+  const stepCode = (noDevice = false) => {
+    const c = el('input'); c.autocomplete = 'one-time-code'; c.autocapitalize = 'none'; c.spellcheck = false; c.maxLength = 11; c.placeholder = 'xxxxx-xxxxx';
+    const p1 = pwInput(), err = el('p', 'error'), go = el('button', 'btn primary block', 'Reset password'); go.type = 'submit';
+    const f = el('form'); f.append(field('Recovery code', c), field('New password', p1), err, go);
+    f.onsubmit = async e => { e.preventDefault(); err.textContent = ''; if (!c.value.trim()) return c.focus(); if (p1.value.length < 8) { err.textContent = 'Use at least 8 characters'; return p1.focus(); } go.disabled = true;
+      try { const d = await api('auth/reset-code', { username, code: c.value, newPassword: p1.value, app: nativeApp() || undefined }); done(d); if (d.codesLeft <= 2) setTimeout(() => toast(`Only ${d.codesLeft} recovery code${d.codesLeft === 1 ? '' : 's'} left — make new ones in Settings`), 2500); }
+      catch (e2) { err.textContent = e2.message; go.disabled = false; } };
+    const intro = noDevice ? (req?.codes ? 'You’re not signed in on any other device, so use one of the recovery codes you saved.' : 'You’re not signed in on any other device, and this account has no recovery codes. Ask a friend who knows you to contact the app admin.') : 'Each code works once. You saved them when you set up recovery codes in Settings.';
+    frame('Use a recovery code', el('p', 'muted', intro), f); setTimeout(() => c.focus(), 50);
+  };
+  document.body.append(dlg); dlg.addEventListener('close', () => { stop(); dlg.remove(); }); dlg.showModal(); stepName();
+}
+/* On a signed-in phone: someone asked to reset your password → approve or deny */
+let resetAsked = new Set();
+async function checkResetRequest(id = null) {
+  let r = null;
+  try { r = (await api('auth/reset-pending')).reset; } catch { return; }
+  if (!r || (id && r.id !== id) || resetAsked.has(r.id)) { if (id && !r) toast('That request has expired or was already answered'); return; }
+  resetAsked.add(r.id);
+  const yes = await popup({ icon: 'key', title: 'Reset your password?', text: `${r.label}${r.where ? ' · ' + r.where : ''} is asking to set a new password for @${me.username}.\n\nOnly approve if that’s you on another device right now.`, ok: 'Approve', cancel: 'Deny' });
+  try { await api('auth/reset-decide', { id: r.id, approve: !!yes }); toast(yes ? 'Approved — set your new password on the other device' : 'Denied — your password stays the same'); } catch (e) { toast(e.message); }
+}
+/* Recovery codes: 8 one-time codes to reset your password without your phone */
+// a gentle nudge at the top of the chat list until recovery codes are saved (or it's dismissed)
+function paintRecoveryBanner() {
+  const b = topBanner('rcBanner');
+  const show = me.account && !me.account.recoverySet && !store.get('ic-rc-skip');
+  b.classList.toggle('hidden', !show); if (!show) return;
+  b.innerHTML = '';
+  const t = el('div', 'ab-text'); t.append(el('b', null, 'Save recovery codes'), el('small', null, 'So you can get back in if you forget your password and lose your phone'));
+  const go = el('button', 'btn small primary', 'Set up'); go.type = 'button'; go.onclick = () => openRecoveryCodes(true);
+  const x = el('button', 'icon-btn'); x.type = 'button'; x.innerHTML = svgFor('x'); x.setAttribute('aria-label', 'Not now'); x.onclick = () => { store.set('ic-rc-skip', '1'); b.classList.add('hidden'); };
+  b.append(icoEl('key', 'ab-ic'), t, go, x);
+}
+async function openRecoveryCodes(fresh = false) {
+  const has = me.account?.recoverySet;
+  if (has && !fresh) {
+    const ok = await popup({ icon: 'key', title: 'Recovery codes', text: `You have ${me.account.recoveryLeft} of 8 codes left. Making new codes replaces the old ones — they stop working.`, ok: 'Make new codes' });
+    if (!ok) return;
+  }
+  let codes = null;
+  const r = await popup({ icon: 'key', title: 'Confirm it’s you', text: 'Enter your password to create recovery codes.', ok: 'Continue',
+    input: me.account?.hasPassword === false ? undefined : { type: 'password', placeholder: 'Your password', maxLength: 128, required: true, requiredMsg: 'Enter your password' },
+    onConfirm: async v => { try { const d = await api('auth/recovery-codes', { password: v }); codes = d.codes; me.account = d.account; return null; } catch (e) { return e.message; } } });
+  if (r === null || !codes) return;
+  renderSettings(); paintRecoveryBanner();
+  const dlg = el('dialog', 'sheet codes-sheet'); dlg.setAttribute('aria-label', 'Your recovery codes');
+  const inner = el('div', 'sheet-inner'); dlg.append(inner);
+  const head = el('header', 'sheet-head'); head.append(el('h2', null, 'Your recovery codes'));
+  const grid = el('div', 'rc-grid'); for (const c of codes) grid.append(el('code', null, c));
+  const txt = `Intra Chat recovery codes for @${me.username}\n(each works once)\n\n${codes.join('\n')}`;
+  const copy = el('button', 'btn block', 'Copy codes'); copy.type = 'button'; copy.onclick = async () => { try { await navigator.clipboard.writeText(txt); toast('Codes copied'); } catch { toast('Copy didn’t work — write them down'); } };
+  const save = el('button', 'btn block', 'Download as a file'); save.type = 'button'; save.onclick = () => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([txt], { type: 'text/plain' })); a.download = `intra-chat-recovery-${me.username}.txt`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000); };
+  const okb = el('button', 'btn primary block', 'I’ve saved them'); okb.type = 'button'; okb.onclick = () => dlg.close();
+  inner.append(head, el('p', 'muted', 'Keep these somewhere safe (a notes app, a photo, or on paper). Each one resets your password once. This is the only time you’ll see them.'), grid, copy, save, okb);
+  document.body.append(dlg); dlg.addEventListener('close', () => dlg.remove()); dlg.showModal();
+}
 function showLogin(msg) {
   leaveRoom(); clearInterval(roomsTimer);
   $('app').classList.add('hidden'); $('app').classList.remove('in-chat', 'has-room', 'info-open');
@@ -423,7 +620,7 @@ function showLogin(msg) {
 let expiredShown = false;
 function sessionExpired() {
   if (expiredShown) return; expiredShown = true;
-  me.token = ''; store.del('ic-token');
+  inboxClose(); me.token = ''; store.del('ic-token');
   showLogin('Your session ended — please sign in again.');
 }
 function enterApp() {
@@ -439,9 +636,14 @@ function enterApp() {
     if (target) openRoom(target);
   });
   clearInterval(roomsTimer);
-  roomsTimer = setInterval(() => { if (document.hidden) return; if (!current) refreshRooms(); loadFriends(); if (Date.now() - storiesAt > 60000) loadStories(); }, 15000);
+  let listAt = Date.now();
+  roomsTimer = setInterval(() => {               // with the live chat list (inbox) this runs every 2 minutes, otherwise every 15 s
+    if (document.hidden || Date.now() - listAt < LIST_EVERY() - 1000) return; listAt = Date.now();
+    if (!current) refreshRooms(); loadFriends(); if (currentTab === 'friends') loadNearby(); if (Date.now() - storiesAt > (inbox.live ? 120_000 : 60_000)) loadStories();
+  }, 15000);
+  inboxConnect();
   loadStories();
-  setupServiceWorker(); updateNotifBanner(); loadFriends(); renderSettings(); paintMeStory(); loadPrivacy(); checkAppUpdate(); obFlush(); loadAiSettings().then(() => { if ($('settingsBody')?.childElementCount) renderSettings(); });
+  setupServiceWorker(); updateNotifBanner(); loadFriends(); renderSettings(); paintMeStory(); loadPrivacy(); checkAppUpdate(); obFlush(); acceptFriendInvite(); checkResetRequest(); api('auth/me').then(d => { me.account = d.account; googleSetup(); paintRecoveryBanner(); }).catch(() => {}); loadAiSettings().then(() => { if ($('settingsBody')?.childElementCount) renderSettings(); });
   if (nativeApp()) { setupNativePush(); configureStepSync(); configureNativeWalkie(); }
 }
 // Which messages we've read per chat → the server answers with unread counts for the list
@@ -489,15 +691,47 @@ async function editName() {
   paintMe(); renderSettings();
   toast('Name saved');
 }
+/* Signed-in devices: every session, with "sign out" for any you don't know (a new sign-in alert opens this) */
+async function openDevices(flag = null) {
+  let list; try { list = (await api('auth/sessions')).sessions; } catch (e) { return toast(e.message); }
+  const dlg = el('dialog', 'sheet devices-sheet'); dlg.setAttribute('aria-label', 'Signed-in devices');
+  const ago = t => { if (!t) return ''; const h = (Date.now() - t) / 3600_000; return h < 2 ? 'Active now' : h < 24 ? `Active ${Math.round(h)} h ago` : h < 48 ? 'Active yesterday' : `Active ${Math.round(h / 24)} days ago`; };
+  const paint = () => {
+    const inner = el('div', 'sheet-inner'); dlg.replaceChildren(inner);
+    const head = el('header', 'sheet-head'); const x = el('button', 'icon-btn'); x.type = 'button'; x.setAttribute('aria-label', 'Close'); x.innerHTML = svgFor('x'); x.onclick = () => dlg.close();
+    head.append(el('h2', null, 'Signed-in devices'), x); inner.append(head);
+    inner.append(el('p', 'muted small', 'If you see a device you don’t recognise, sign it out and change your password. Devices unused for 90 days are signed out automatically.'));
+    for (const sx of list) {
+      const r = el('div', 'dev-row' + (sx.id === flag ? ' flag' : '')); r.append(icoEl(/app|Android|iPhone/.test(sx.label) ? 'phone' : 'settings', 'dev-ic'));
+      const m = el('div', 'dev-meta'); m.append(el('b', null, sx.label), el('small', null, [sx.current ? 'This device' : ago(sx.last), sx.where, sx.created ? 'signed in ' + new Date(sx.created).toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' }) : ''].filter(Boolean).join(' · ')));
+      r.append(m);
+      if (!sx.current) { const b = el('button', 'btn small ' + (sx.id === flag ? 'danger' : 'ghost'), 'Sign out'); b.type = 'button'; b.onclick = async () => { b.disabled = true; try { await api('auth/session-end', { id: sx.id }); list = list.filter(y => y !== sx); paint(); toast(`${sx.label} signed out`); if (sx.id === flag) { flag = null; const ch = await popup({ icon: 'key', title: 'Change your password?', text: 'If that wasn’t you, someone may know your password. Change it now so they can’t sign in again.', ok: 'Change password', cancel: 'Not now' }); if (ch) { dlg.close(); changePassword(); } } } catch (e) { toast(e.message); b.disabled = false; } }; r.append(b); }
+      inner.append(r);
+    }
+    if (list.filter(y => !y.current).length > 1) {
+      const all = el('button', 'btn block danger-ghost', 'Sign out all other devices'); all.type = 'button';
+      all.onclick = async () => { const ok = await popup({ icon: 'logout', title: 'Sign out all other devices?', text: 'Only this device stays signed in.', ok: 'Sign out others', danger: true }); if (!ok) return; try { await api('auth/sessions-end-others'); list = list.filter(y => y.current); paint(); toast('Other devices signed out'); } catch (e) { toast(e.message); } };
+      inner.append(all);
+    }
+  };
+  paint(); document.body.append(dlg); dlg.addEventListener('close', () => dlg.remove()); dlg.onclick = e => { if (e.target === dlg) dlg.close(); }; dlg.showModal();
+  if (flag && !list.some(y => y.id === flag)) toast('That device is already signed out');
+}
+async function setFirstPassword() {
+  const ok = await popup({ icon: '🔑', title: 'Set a password', text: `Then you can also sign in as @${me.username} with this password. At least 8 characters.`, ok: 'Set password',
+    input: { type: 'password', placeholder: 'New password', maxLength: 128, required: true, requiredMsg: 'Enter a password' },
+    onConfirm: async v => { if (v.length < 8) return 'Use at least 8 characters'; try { await api('auth/update', { newPassword: v }); me.account = { ...me.account, hasPassword: true }; return null; } catch (e) { return e.message; } } });
+  if (ok !== null) { toast('Password set'); renderSettings(); }
+}
 async function changePassword() {
   let current = null;
   const ok1 = await popup({ icon: '🔑', title: 'Change password', text: 'First, enter your current password.', ok: 'Next',
     input: { type: 'password', placeholder: 'Current password', maxLength: 128, required: true, requiredMsg: 'Enter your current password' },
     onConfirm: async v => { current = v; return null; } });
   if (ok1 === null) return;
-  const ok2 = await popup({ icon: '🔑', title: 'New password', text: 'At least 6 characters.', ok: 'Change password',
+  const ok2 = await popup({ icon: '🔑', title: 'New password', text: 'At least 8 characters — a few words together are easy to remember and hard to guess. Your other devices will be signed out.', ok: 'Change password',
     input: { type: 'password', placeholder: 'New password', maxLength: 128, required: true, requiredMsg: 'Enter a new password' },
-    onConfirm: async v => { if (v.length < 6) return 'Use at least 6 characters'; try { await api('auth/update', { password: current, newPassword: v }); return null; } catch (e) { return e.message; } } });
+    onConfirm: async v => { if (v.length < 8) return 'Use at least 8 characters'; try { await api('auth/update', { password: current, newPassword: v }); return null; } catch (e) { return e.message; } } });
   if (ok2 !== null) toast('Password changed');
 }
 async function signOut(force = false) {
@@ -506,7 +740,7 @@ async function signOut(force = false) {
   await disableNotifications(true);
   if (nativeApp()) { await api('push/native/remove').catch(() => {}); stepSyncCall('stop').catch(() => {}); window.Capacitor.nativePromise('Walkie', 'clear').catch(() => {}); store.del('ic-wk-closed'); }
   try { await api('auth/logout'); } catch {}
-  me.token = ''; store.del('ic-token'); store.del('ic-user'); roomCache.clear(); store.del('ic-rc');
+  inboxClose(); me.token = ''; store.del('ic-token'); store.del('ic-user'); roomCache.clear(); store.del('ic-rc');
   history.replaceState(history.state, '', location.pathname);
   setTab('chats'); showLogin();
 }
@@ -715,6 +949,34 @@ function hubShow(m) {
 function hubPoke() { if (!current) return; if (polling) { hub.again = true; return; } clearTimeout(pollTimer); poll(session); }
 window.addEventListener('online', () => { if (current && !hub.ws) hubConnect(current); });
 
+/* ---------------- Live chat list: one WebSocket per signed-in app ---------------- */
+// The server says "a message arrived in <chat>" / "friends changed" / "a password reset needs you" the moment it
+// happens; the app then fetches just that. With it, the background checks drop from every 15 s to every 2 minutes.
+const inbox = { ws: null, live: false, tries: 0, ping: 0, retryT: 0, off: false, roomsT: 0 };
+const LIST_EVERY = () => inbox.live ? 120_000 : 15_000;
+async function inboxConnect() {
+  if (inbox.ws || inbox.off || !window.WebSocket || !me.token) return;
+  let t; try { t = await api('ws/ticket', { inbox: true }); } catch (e) { if (e.code === 'no_ws') { inbox.off = true; return; } return inboxRetry(); }
+  if (inbox.ws || !me.token) return;
+  let ws; try { ws = new WebSocket(location.origin.replace(/^http/, 'ws') + t.url); } catch { return inboxRetry(); }
+  inbox.ws = ws;
+  ws.onopen = () => { if (inbox.ws !== ws) return; inbox.live = true; inbox.tries = 0; inbox.ping = setInterval(() => { try { ws.send('ping'); } catch {} }, 25_000); if (!current) refreshRooms(); loadFriends(); };
+  ws.onmessage = e => {
+    if (inbox.ws !== ws || e.data === 'pong') return;
+    let d = null; try { d = JSON.parse(e.data); } catch { return; }
+    if (d.t !== 'u') return;
+    if (d.k === 'msg') { if (d.room !== current) { clearTimeout(inbox.roomsT); inbox.roomsT = setTimeout(refreshRooms, 250); } }   // (the open chat brings its own news)
+    else if (d.k === 'friends') { loadFriends(); if (currentTab === 'friends') loadNearby(true); }
+    else if (d.k === 'reset') checkResetRequest();
+  };
+  ws.onclose = () => { if (inbox.ws !== ws) return; clearInterval(inbox.ping); inbox.ws = null; inbox.live = false; inboxRetry(); };
+}
+function inboxRetry() { if (inbox.off) return; clearTimeout(inbox.retryT); const d = Math.min(60_000, 1000 * 2 ** inbox.tries++); inbox.retryT = setTimeout(() => { if (!document.hidden) inboxConnect(); }, d); }
+function inboxClose() { clearTimeout(inbox.retryT); clearInterval(inbox.ping); const ws = inbox.ws; inbox.ws = null; inbox.live = false; inbox.tries = 0; try { ws?.close(1000); } catch {} }
+window.addEventListener('online', () => { if (me.token && !inbox.ws) inboxConnect(); });
+// back to the app after a while: the socket may have been dropped while in the background
+document.addEventListener('visibilitychange', () => { if (!document.hidden && me.token && !inbox.ws) { inbox.tries = 0; inboxConnect(); } });
+
 /* ---------------- Long-poll loop ---------------- */
 async function poll(mySession) {
   if (polling || mySession !== session) return;
@@ -809,6 +1071,8 @@ async function poll(mySession) {
 }
 function repoll() { if (!current) return; if (polling) ctrl?.abort(); else poll(session); }
 document.addEventListener('visibilitychange', () => { tellSW(); if (!document.hidden && current) { repoll(); swPost({ type: 'read', room: current }); } });
+let resetCheckAt = 0;
+document.addEventListener('visibilitychange', () => { if (!document.hidden && me.token && Date.now() - resetCheckAt > 20_000) { resetCheckAt = Date.now(); checkResetRequest(); } });
 window.addEventListener('online', repoll);
 
 function renderPresence(users) {
@@ -2500,7 +2764,7 @@ function setTab(tab) {
   // Friends / Settings sit on top of Chats: back returns to Chats
   if (tab !== 'chats' && !layerLive(tabLayer)) tabLayer = pushLayer(() => setTab('chats'));
   if (tab === 'chats') dropLayer(tabLayer);
-  if (tab === 'friends') { loadFriends(); if (finePointer) $('friendSearch').focus(); }
+  if (tab === 'friends') { loadFriends(); loadNearby(true); if (finePointer) $('friendSearch').focus(); }
   if (tab === 'settings') renderSettings();
   if (tab === 'challenges') { if (chView.id && !layerLive(chView.layer)) chView.id = null; chView.id ? openChallenge(chView.id) : loadChallenges(); }
 }
@@ -2606,10 +2870,14 @@ function renderFriends() {
     }
     return;
   }
+  const inv = el('button', 'invite-row'); inv.type = 'button'; inv.onclick = openInviteFriends;
+  const im = el('div', 'nb-meta'); im.append(el('b', null, 'Invite friends'), el('small', null, 'Share your link — whoever joins becomes your friend'));
+  inv.append(icoEl('userPlus', 'nb-ic'), im, icoEl('link', 'iv-go')); body.append(inv);
   if (friends.incoming.length) {
     body.append(el('h3', 'sec-title', `Friend requests (${friends.incoming.length})`));
     for (const u of friends.incoming) body.append(personRow(u, [['Accept', 'primary', b => respond(u, true, b)], ['Decline', 'ghost', b => respond(u, false, b)]]));
   }
+  renderNearby(body);
   body.append(el('h3', 'sec-title', `Friends (${friends.friends.length})`));
   if (!friends.friends.length) {
     const e = el('div', 'empty-note'); e.append(icoEl('users', 'big'), 'No friends yet. Search for someone’s @username above and tap “Add friend”. Once they accept, you can chat 1:1.');
@@ -2620,6 +2888,80 @@ function renderFriends() {
     body.append(el('h3', 'sec-title', 'Sent requests'));
     for (const u of friends.outgoing) body.append(personRow(u, [['Cancel', 'ghost', b => friendAction('remove', u.uid, 'Request cancelled', b)]]));
   }
+}
+/* People nearby: friend suggestions from location (opt-in, both sides). Only a rough distance is ever shown. */
+let nearby = { on: null, people: [], at: 0, busy: false, needLoc: false };
+const nearbyFix = (ask = false) => new Promise(res => {
+  if (!navigator.geolocation) return res(null);
+  const go = () => navigator.geolocation.getCurrentPosition(p => res({ lat: p.coords.latitude, lng: p.coords.longitude, acc: Math.round(p.coords.accuracy) }), () => res(null), { enableHighAccuracy: false, maximumAge: 5 * 60_000, timeout: 15_000 });
+  if (ask) return go();
+  (navigator.permissions?.query({ name: 'geolocation' }) || Promise.reject()).then(st => st.state === 'granted' ? go() : res(null), () => go());
+});
+async function loadNearby(force = false) {
+  if (nearby.busy || (!force && Date.now() - nearby.at < 60_000)) return;
+  nearby.busy = true;
+  try {
+    const loc = nearby.on === false ? null : await nearbyFix();
+    const d = await api('friends/nearby', { loc: loc || undefined });
+    nearby = { ...nearby, on: d.on, people: d.people || [], needLoc: !!d.needLoc, at: Date.now() };
+    if (currentTab === 'friends' && !friendResults) renderFriends();
+  } catch {} finally { nearby.busy = false; }
+}
+async function nearbyTurnOn(btn) {
+  const yes = await popup({ icon: 'pin', title: 'Find friends nearby?', text: 'People within about 5 km who also turned this on will show up here as suggestions, and you’ll show up for them.\n\nThey only see a rough distance (like “2 km away”), never where you are. When you move apart you drop off each other’s list. You can turn it off any time.', ok: 'Turn on' });
+  if (!yes) return;
+  if (btn) btn.disabled = true;
+  const loc = await nearbyFix(true);
+  if (!loc) { if (btn) btn.disabled = false; return popup({ icon: 'pin', title: 'Location is off', text: 'Allow location for Intra Chat to see people nearby.', ok: 'OK', cancel: '' }); }
+  try { await api('friends/nearby-set', { on: true }); nearby.on = true; const d = await api('friends/nearby', { loc }); nearby = { ...nearby, people: d.people || [], needLoc: false, at: Date.now() }; renderFriends(); toast('People nearby is on'); }
+  catch (e) { toast(e.message); if (btn) btn.disabled = false; }
+}
+async function nearbyTurnOff() {
+  try { await api('friends/nearby-set', { on: false }); nearby = { ...nearby, on: false, people: [] }; renderFriends(); toast('People nearby is off — you’re hidden from others too'); } catch (e) { toast(e.message); }
+}
+function renderNearby(body) {
+  if (nearby.on === null) return;
+  const head = el('div', 'sec-head'); head.append(el('h3', 'sec-title', 'People nearby'));
+  if (nearby.on) { const off = el('button', 'link-btn', 'Turn off'); off.type = 'button'; off.onclick = nearbyTurnOff; head.append(off); }
+  body.append(head);
+  if (!nearby.on) {
+    const c = el('div', 'nearby-card'); c.append(icoEl('pin', 'nb-ic'));
+    const m = el('div', 'nb-meta'); m.append(el('b', null, 'Find friends nearby'), el('small', null, 'See people around you who also turned this on. Your exact location is never shown.'));
+    const b = el('button', 'btn small primary', 'Turn on'); b.type = 'button'; b.onclick = () => nearbyTurnOn(b);
+    c.append(m, b); body.append(c); return;
+  }
+  if (nearby.needLoc) { body.append(el('p', 'empty-note', 'Waiting for your location… make sure location is allowed for Intra Chat.')); return; }
+  if (!nearby.people.length) { body.append(el('p', 'empty-note', 'No one nearby right now. People show up here when they’re within about 5 km and have this turned on.')); return; }
+  for (const u of nearby.people) {
+    const row = personRow({ ...u, status: null, lastSeen: 0 }, [['Add friend', 'primary', async b => { await friendAction('request', u.uid, `Friend request sent to ${u.name}`, b); nearby.people = nearby.people.filter(x => x.uid !== u.uid); renderFriends(); }], ['✕', 'ghost nb-x', async () => { nearby.people = nearby.people.filter(x => x.uid !== u.uid); renderFriends(); try { await api('friends/nearby-hide', { uid: u.uid }); } catch {} }]]);
+    row.querySelector('.p-meta small').textContent = `${u.dist} · @${u.username}`;
+    row.querySelector('.nb-x')?.setAttribute('aria-label', `Don’t suggest ${u.name}`);
+    body.append(row);
+  }
+}
+/* Invite friends: a personal link; anyone who opens it and signs in (or signs up) becomes your friend */
+async function openInviteFriends() {
+  let d; try { d = await api('friends/invite'); } catch (e) { return toast(e.message); }
+  const dlg = el('dialog', 'sheet invite-sheet'); dlg.setAttribute('aria-label', 'Invite friends');
+  const paint = () => {
+    const inner = el('div', 'sheet-inner'); dlg.replaceChildren(inner);
+    const head = el('header', 'sheet-head'); const x = el('button', 'icon-btn'); x.type = 'button'; x.setAttribute('aria-label', 'Close'); x.innerHTML = svgFor('x'); x.onclick = () => dlg.close();
+    head.append(el('h2', null, 'Invite friends'), x);
+    const text = `Join me on Intra Chat — chat, calls, games and step challenges. Tap to join and we’ll be friends: ${d.url}`;
+    const link = el('div', 'iv-link'); const lt = el('code', null, d.url.replace(/^https?:\/\//, '')); const copy = el('button', 'btn small', 'Copy'); copy.type = 'button';
+    copy.onclick = async () => { try { await navigator.clipboard.writeText(d.url); toast('Invite link copied'); } catch { toast(d.url); } };
+    link.append(lt, copy);
+    const acts = el('div', 'iv-acts');
+    const share = el('button', 'btn primary block', 'Share invite'); share.type = 'button';
+    share.onclick = async () => { if (navigator.share) { try { await navigator.share({ title: 'Intra Chat', text }); return; } catch (e) { if (e.name === 'AbortError') return; } } window.open('https://wa.me/?text=' + encodeURIComponent(text), '_blank'); };
+    const wa = el('button', 'btn block', 'Send on WhatsApp'); wa.type = 'button'; wa.onclick = () => window.open('https://wa.me/?text=' + encodeURIComponent(text), '_blank');
+    acts.append(share, wa);
+    const note = el('p', 'muted small', d.joined ? `${d.joined} ${d.joined === 1 ? 'person has' : 'people have'} joined from your invite.` : 'Anyone with this link can become your friend. Only share it with people you know.');
+    const reset = el('button', 'link-btn', 'Reset link'); reset.type = 'button';
+    reset.onclick = async () => { const ok = await popup({ icon: 'link', title: 'Reset your invite link?', text: 'The old link stops working. Friends who already joined stay friends.', ok: 'Reset' }); if (!ok) return; try { d = await api('friends/invite', { reset: true }); paint(); toast('New invite link ready'); } catch (e) { toast(e.message); } };
+    inner.append(head, el('p', 'muted', 'Send your link to friends. When they open it and join Intra Chat, you’ll be friends straight away — no searching for usernames.'), link, acts, note, reset);
+  };
+  paint(); document.body.append(dlg); dlg.addEventListener('close', () => dlg.remove()); dlg.onclick = e => { if (e.target === dlg) dlg.close(); }; dlg.showModal();
 }
 async function respond(u, accept, btn) {
   if (btn) btn.disabled = true;
@@ -2735,7 +3077,11 @@ function renderSettings() {
   if (isNativeApp()) row('download', 'App version', appUpd.mine ? (appUpd.latest?.version > appUpd.mine.version ? `${appUpd.mine.name} · update to ${appUpd.latest.name} available` : `${appUpd.mine.name} · up to date`) : 'Check for updates', () => appUpd.latest?.version > (appUpd.mine?.version || 0) ? doAppUpdate() : checkAppUpdate(true));
   else if (!isIOS) row('download', 'Get the Android app', 'Calls that ring, notifications and the walkie-talkie when the app is closed', getAndroidApp);
   body.append(el('h3', 'sec-title', 'Account'));
-  row('🔑', 'Change password', null, changePassword);
+  if (me.account?.hasPassword !== false) row('🔑', 'Change password', null, changePassword);
+  if (googleCfg) row('link', 'Google account', me.account?.google ? `Linked · ${me.account.google.email}` : 'Link Google to sign in with one tap (also a way back in if you forget your password)', linkGoogle);
+  if (me.account && !me.account.hasPassword) row('🔑', 'Set a password', 'You sign in with Google — add a password to sign in with your username too', setFirstPassword);
+  row('key', 'Recovery codes', me.account?.recoverySet ? `${me.account.recoveryLeft} of 8 left — for when you forget your password` : 'Not set up — lets you reset your password without your phone', () => openRecoveryCodes());
+  row('phone', 'Signed-in devices', 'See where you’re signed in and sign out devices you don’t know', () => openDevices());
   row('🚪', 'Sign out', null, signOut, 'danger');
   body.append(el('p', 'muted small empty-note', 'Intra Chat · chats with friends are private to the two of you'));
 }
@@ -7433,12 +7779,13 @@ function openStylePicker() {
 
 /* ---------------- Start ---------------- */
 applyTheme();
+{ const m = location.hash.match(/^#\/f\/([A-Za-z0-9]{8})$/); if (m) { store.set('ic-finv', m[1]); history.replaceState(null, '', location.pathname); } }
 // Resume a saved session, otherwise show sign in (or create account when arriving from an invite)
 (async () => {
-  setAuthMode(linkedRoom() ? 'signup' : 'login');
+  setAuthMode(linkedRoom() || store.get('ic-finv') ? 'signup' : 'login'); if (!me.token) paintFriendInvite(); googleSetup();
   try { Object.assign(me, JSON.parse(store.get('ic-user') || '{}')); } catch {}
   if (!me.token) { $('login').classList.remove('hidden'); setTimeout(() => $('username').focus(), 50); return; }
   enterApp();                                   // optimistic: show the app straight away
-  try { const d = await api('auth/me'); Object.assign(me, d.user); store.set('ic-user', JSON.stringify(d.user)); paintMe(); renderSettings(); }
+  try { const d = await api('auth/me'); Object.assign(me, d.user); me.account = d.account; store.set('ic-user', JSON.stringify(d.user)); paintMe(); renderSettings(); }
   catch (e) { if (e.code !== 'auth') { /* offline: keep going */ } }
 })();

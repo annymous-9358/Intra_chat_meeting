@@ -7,7 +7,7 @@ const store = { list: async p => [...m.keys()].filter(k => k.startsWith(p)), get
 const opts = { maxWaitMs: 10_000, checkMs: 1_000, slowCheckMs: 3_000 };
 const hdr = u => ({ authorization: 'Bearer ' + u.token, 'x-chat-device': (u.uid + 'a'.repeat(40)).slice(0, 32).replace(/[^a-f0-9]/g, 'b') });
 const call = async (route, body, u) => (await handle(new Request('https://x/api/' + route, { method: 'POST', headers: hdr(u), body: JSON.stringify(body) }), store, opts)).json();
-const signup = async un => { const d = await (await handle(new Request('https://x/api/auth/signup', { method: 'POST', body: JSON.stringify({ username: un, name: un, password: 'secret1' }) }), store, opts)).json(); return { token: d.token, uid: d.user.uid }; };
+const signup = async un => { const d = await (await handle(new Request('https://x/api/auth/signup', { method: 'POST', body: JSON.stringify({ username: un, name: un, password: 'quiet-river-42' }) }), store, opts)).json(); return { token: d.token, uid: d.user.uid }; };
 const A = await signup('alice'), B = await signup('bobby');
 await call('send', { room: 'general', text: 'hi' }, A);
 const first = await call('poll', { room: 'general' }, B);

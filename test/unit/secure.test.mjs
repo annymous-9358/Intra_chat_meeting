@@ -6,7 +6,7 @@ const store = { list: async p => [...m.keys()].filter(k => k.startsWith(p)), get
   setFile: async (k, d, t) => { files.set(k, { data: d, type: t }); }, getFile: async k => files.get(k) || null, delFile: async k => { files.delete(k); } };
 const opts = { pushSender: async (sub, payload) => sent.push(JSON.parse(payload)) };
 const call = async (route, body = {}, u) => { const r = await handle(new Request('https://x/api/' + route, { method: 'POST', headers: { authorization: 'Bearer ' + u.token, 'x-chat-device': 'd'.repeat(32) }, body: JSON.stringify(body) }), store, opts); return [r.status, await r.json()]; };
-const signup = async (un, name) => { const r = await handle(new Request('https://x/api/auth/signup', { method: 'POST', body: JSON.stringify({ username: un, name, password: 'secret1' }) }), store, opts); const d = await r.json(); return { token: d.token, uid: d.user.uid }; };
+const signup = async (un, name) => { const r = await handle(new Request('https://x/api/auth/signup', { method: 'POST', body: JSON.stringify({ username: un, name, password: 'quiet-river-42' }) }), store, opts); const d = await r.json(); return { token: d.token, uid: d.user.uid }; };
 const A = await signup('sca', 'Kunik'), B = await signup('scb', 'Sejal'), C = await signup('scc', 'Chin');
 await call('push/subscribe', { room: 'general', subscription: { endpoint: 'https://push.example/b', keys: { p256dh: 'p'.repeat(87), auth: 'a'.repeat(22) } } }, B);
 await call('friends/request', { room: 'general', uid: B.uid }, A); await call('friends/respond', { room: 'general', uid: A.uid, accept: true }, B);

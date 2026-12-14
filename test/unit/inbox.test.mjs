@@ -1,0 +1,28 @@
+// Live chat lists: the server tells each person's app the moment a message, friend change or reset request is for them.
+import { handle } from '../../lib/chat.mjs';
+import { ok, memStore } from '../helpers.mjs';
+const { m, store } = memStore();
+const events = [];
+const opts = { onUserEvent: (uids, data) => events.push({ uids: [...uids].sort(), ...data }), wsEnabled: true };
+const hdr = u => ({ authorization: 'Bearer ' + u.token, 'x-chat-device': (u.uid + 'a'.repeat(40)).slice(0, 32).replace(/[^a-f0-9]/g, 'b') });
+const call = async (route, body = {}, u) => { const r = await handle(new Request('https://x/api/' + route, { method: 'POST', headers: u ? hdr(u) : {}, body: JSON.stringify(body) }), store, opts); return [r.status, await r.json()]; };
+const signup = async (username, name) => { const [, d] = await call('auth/signup', { username, name, password: 'quiet-river-42' }); return { token: d.token, uid: d.user.uid, name }; };
+const A = await signup('anu', 'Anu'), B = await signup('ben', 'Ben'), C = await signup('cyd', 'Cyd');
+let d;
+await call('group/create', { room: 'team', title: 'Team', type: 'open' }, A);
+for (const u of [B, C]) await call('poll', { room: 'team' }, u);
+events.length = 0;
+await call('send', { room: 'team', text: 'hello' }, B);
+const ev = events.find(e => e.k === 'msg');
+ok(ev && ev.room === 'team' && ev.uids.length === 3 && [A, B, C].every(u => ev.uids.includes(u.uid)), 'a new message tells everyone in that chat (and the sender’s other devices)');
+ok(!JSON.stringify(ev).includes('hello'), 'the signal carries no message text');
+events.length = 0;
+await call('friends/request', { uid: C.uid }, A);
+ok(events.some(e => e.k === 'friends' && e.uids.includes(C.uid) && e.uids.includes(A.uid)), 'a friend request tells both people');
+events.length = 0; await call('friends/respond', { uid: A.uid, accept: true }, C);
+ok(events.some(e => e.k === 'friends' && e.uids.includes(A.uid)), 'accepting tells the person who asked');
+events.length = 0; await call('auth/reset-request', { username: 'anu' });
+ok(events.some(e => e.k === 'reset' && e.uids[0] === A.uid && e.reset), 'a password reset request reaches the signed-in app at once');
+[, d] = await call('ws/ticket', { inbox: true }, A);
+const t = [...m.entries()].find(([k]) => k === 'wst/' + d.url.split('t=')[1])?.[1];
+ok(t?.inbox && t.uid === A.uid && !t.room, 'a chat-list socket ticket is for the person, not a chat');

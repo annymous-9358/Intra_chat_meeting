@@ -13,18 +13,18 @@ const call = async (route, body = {}, { token, dev } = {}) => {
 let s, d;
 // Accounts
 [s, d] = await call('poll', { room: 'general' }); ok(s === 401 && d.code === 'auth', 'no session → sign in required');
-[s, d] = await call('auth/signup', { username: 'Ku', name: 'Kunik', password: 'secret1' }); ok(s === 400 && d.field === 'username', 'short username rejected');
+[s, d] = await call('auth/signup', { username: 'Ku', name: 'Kunik', password: 'quiet-river-42' }); ok(s === 400 && d.field === 'username', 'short username rejected');
 [s, d] = await call('auth/signup', { username: 'kunik', name: 'Kunik', password: '123' }); ok(s === 400 && d.field === 'password', 'short password rejected');
-[s, d] = await call('auth/signup', { username: 'Kunik', name: 'Kunik J', password: 'secret1' }); ok(s === 200 && d.token?.length === 64 && d.user.username === 'kunik', 'sign up (username lower-cased)');
+[s, d] = await call('auth/signup', { username: 'Kunik', name: 'Kunik J', password: 'quiet-river-42' }); ok(s === 200 && d.token?.length === 64 && d.user.username === 'kunik', 'sign up (username lower-cased)');
 const kunik = { token: d.token, uid: d.user.uid, dev: 'a'.repeat(32) };
-[s, d] = await call('auth/signup', { username: 'kunik', name: 'Fake', password: 'secret1' }); ok(s === 409, 'duplicate username rejected');
-[s, d] = await call('auth/signup', { username: 'chin', name: 'Chin', password: 'pass123' }); const chin = { token: d.token, uid: d.user.uid, dev: 'b'.repeat(32) };
-[s, d] = await call('auth/signup', { username: 'himanshu', name: 'Himanshu', password: 'pass123' }); const him = { token: d.token, uid: d.user.uid, dev: 'c'.repeat(32) };
+[s, d] = await call('auth/signup', { username: 'kunik', name: 'Fake', password: 'quiet-river-42' }); ok(s === 409, 'duplicate username rejected');
+[s, d] = await call('auth/signup', { username: 'chin', name: 'Chin', password: 'blue-door-77' }); const chin = { token: d.token, uid: d.user.uid, dev: 'b'.repeat(32) };
+[s, d] = await call('auth/signup', { username: 'himanshu', name: 'Himanshu', password: 'blue-door-77' }); const him = { token: d.token, uid: d.user.uid, dev: 'c'.repeat(32) };
 [s, d] = await call('auth/login', { username: 'kunik', password: 'nope' }); ok(s === 401, 'wrong password rejected');
-[s, d] = await call('auth/login', { username: '@Kunik', password: 'secret1' }); ok(s === 200 && d.user.name === 'Kunik J', 'log in (with @ and caps) on another device');
+[s, d] = await call('auth/login', { username: '@Kunik', password: 'quiet-river-42' }); ok(s === 200 && d.user.name === 'Kunik J', 'log in (with @ and caps) on another device');
 const kunik2 = { token: d.token, dev: 'd'.repeat(32) };
 for (let i = 0; i < 5; i++) await call('auth/login', { username: 'chin', password: 'bad' + i });
-[s] = await call('auth/login', { username: 'chin', password: 'pass123' }); ok(s === 429, 'login brake after 5 wrong tries');
+[s] = await call('auth/login', { username: 'chin', password: 'blue-door-77' }); ok(s === 429, 'login brake after 5 wrong tries');
 // Name comes from the account, not the request
 [s, d] = await call('send', { room: 'general', text: 'hi', name: 'Pretend Boss' }, kunik); ok(s === 200 && d.message.name === 'Kunik J' && d.message.uid === kunik.uid, 'server uses account name (no impersonation)');
 // Legacy device-owned group: account signing in on that device becomes admin
@@ -88,6 +88,6 @@ ok(d.edit.reactions['👍'][0].uid === kunik.uid, 'reaction stored per account')
 [s] = await call('delete', { room: 'floor-1', key: msg.message.key }, chin); ok(s === 200, 'sender deletes own message');
 // Profile update
 [s, d] = await call('auth/update', { name: 'Kunik Jain' }, kunik); ok(d.user.name === 'Kunik Jain', 'display name changed');
-[s, d] = await call('auth/update', { password: 'wrong', newPassword: 'newsecret' }, kunik); ok(s === 401, 'password change needs current password');
-[s, d] = await call('auth/update', { password: 'secret1', newPassword: 'newsecret' }, kunik); ok(s === 200, 'password changed');
+[s, d] = await call('auth/update', { password: 'wrong', newPassword: 'new-secret-88' }, kunik); ok(s === 401, 'password change needs current password');
+[s, d] = await call('auth/update', { password: 'quiet-river-42', newPassword: 'new-secret-88' }, kunik); ok(s === 200, 'password changed');
 [s] = await call('auth/logout', {}, kunik2); [s, d] = await call('poll', { room: 'general' }, kunik2); ok(s === 401, 'logout ends that session');

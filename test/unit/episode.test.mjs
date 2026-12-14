@@ -29,7 +29,7 @@ const store = { list: async p => [...m.keys()].filter(k => k.startsWith(p)), get
 const opts = { youtubeKey: 'k', country: 'IN' };
 const hdr = u => ({ authorization: 'Bearer ' + u.token, 'x-chat-device': (u.uid + 'a'.repeat(40)).slice(0, 32).replace(/[^a-f0-9]/g, 'b') });
 const call = async (route, body, u) => { const res = await handle(new Request('https://x/api/' + route, { method: 'POST', headers: u ? hdr(u) : {}, body: JSON.stringify(body) }), store, opts); return [res.status, await res.json()]; };
-const signup = async (un, name) => { const [, d] = await call('auth/signup', { username: un, name, password: 'secret1' }); return { token: d.token, uid: d.user.uid }; };
+const signup = async (un, name) => { const [, d] = await call('auth/signup', { username: un, name, password: 'quiet-river-42' }); return { token: d.token, uid: d.user.uid }; };
 const K = await signup('kunik', 'Kunik'), H = await signup('himanshu', 'Himanshu');
 await call('group/create', { room: 'friends', title: 'Friends', type: 'open' }, K); await call('poll', { room: 'friends' }, H);
 let s, d;

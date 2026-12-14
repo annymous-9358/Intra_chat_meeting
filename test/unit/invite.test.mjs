@@ -1,0 +1,24 @@
+// Invite friends: a personal link; whoever opens it and signs in becomes a friend; the link can be reset.
+import { handle } from '../../lib/chat.mjs';
+import { ok, memStore } from '../helpers.mjs';
+const { store } = memStore();
+const hdr = u => ({ authorization: 'Bearer ' + u.token, 'x-chat-device': (u.uid + 'a'.repeat(40)).slice(0, 32).replace(/[^a-f0-9]/g, 'b') });
+const call = async (route, body = {}, u) => { const r = await handle(new Request('https://chat.example/api/' + route, { method: 'POST', headers: u ? hdr(u) : {}, body: JSON.stringify(body) }), store, {}); return [r.status, await r.json()]; };
+const signup = async (username, name) => { const [, d] = await call('auth/signup', { username, name, password: 'quiet-river-42' }); return { token: d.token, uid: d.user.uid, name }; };
+const A = await signup('asha', 'Asha');
+let s, d;
+[, d] = await call('friends/invite', {}, A); const code = d.code;
+ok(/^[A-Za-z0-9]{8}$/.test(code) && d.url === `https://chat.example/#/f/${code}` && d.joined === 0, 'a personal invite link');
+[, d] = await call('friends/invite', {}, A); ok(d.code === code, 'the same link every time');
+[, d] = await call('auth/invite-info', { code }); ok(d.name === 'Asha' && d.username === 'asha' && !d.uid, 'sign-up screen can say who invited you (no sign-in needed)');
+const B = await signup('bilal', 'Bilal');
+[, d] = await call('friends/invite-accept', { code }, B); ok(d.ok && d.friend.uid === A.uid && !d.already, 'opening the link makes you friends');
+[, d] = await call('friends/list', {}, A); ok(d.friends.some(x => x.uid === B.uid), 'friends on both sides');
+[, d] = await call('friends/invite-accept', { code }, B); ok(d.already, 'opening it again is harmless');
+[, d] = await call('friends/invite', {}, A); ok(d.joined === 1, 'counts who joined');
+[, d] = await call('friends/invite-accept', { code }, A); ok(d.self, 'your own link does nothing');
+[, d] = await call('friends/invite', { reset: true }, A); ok(d.code !== code, 'reset gives a new link');
+const C = await signup('chen', 'Chen');
+[s] = await call('friends/invite-accept', { code }, C); ok(s === 404, 'the old link stops working');
+[s] = await call('auth/invite-info', { code: 'nope' }); ok(s === 404, 'bad code');
+[, d] = await call('friends/list', {}, A); ok(d.friends.some(x => x.uid === B.uid), 'people who joined stay friends after a reset');

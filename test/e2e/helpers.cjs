@@ -19,7 +19,7 @@ async function phone(browser, { webauthn = false } = {}) {
 }
 async function signup(page, name = 'Kunik Jain', user = 'k') {
   await page.goto(URL); await page.click('#tabSignup');
-  await page.fill('#username', user + RUN); await page.fill('#name', name); await page.fill('#password', 'secret1');
+  await page.fill('#username', user + RUN); await page.fill('#name', name); await page.fill('#password', 'quiet-river-42');
   await page.click('#loginBtn'); await page.waitForSelector('#app:not(.hidden)');
 }
 // Answer the app's popup (optionally typing into its field)

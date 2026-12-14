@@ -15,7 +15,7 @@ const freePort = () => new Promise(r => { const s = net.createServer().listen(0,
 let url = process.env.E2E_URL, server, dataDir;
 if (!url) {
   const port = await freePort(); dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'intra-chat-e2e-'));
-  server = spawn(process.execPath, ['server.js'], { cwd: root, env: { ...process.env, PORT: String(port), DATA_DIR: dataDir }, stdio: 'ignore' });
+  server = spawn(process.execPath, ['server.js'], { cwd: root, env: { ...process.env, PORT: String(port), DATA_DIR: dataDir }, stdio: process.env.E2E_SERVER_LOG ? 'inherit' : 'ignore' });
   url = `http://localhost:${port}`;
   for (let i = 0; i < 50; i++) { try { if ((await fetch(url)).ok) break; } catch {} await new Promise(r => setTimeout(r, 200)); }
 }

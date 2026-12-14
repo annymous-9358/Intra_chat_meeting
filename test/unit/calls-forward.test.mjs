@@ -6,7 +6,7 @@ const { m, files, store } = memStore();
 const LK = { url: 'wss://lk.example', apiKey: 'APIkey', apiSecret: 'secret-123' };
 const hdr = u => ({ authorization: 'Bearer ' + u.token, 'x-chat-device': (u.uid + 'a'.repeat(40)).slice(0, 32).replace(/[^a-f0-9]/g, 'b') });
 const call = async (route, body = {}, u, opts = { livekit: LK }) => { const r = await handle(new Request('https://x/api/' + route, { method: 'POST', headers: u ? hdr(u) : {}, body: JSON.stringify(body) }), store, opts); return [r.status, await r.json()]; };
-const signup = async (username, name) => { const [, d] = await call('auth/signup', { username, name, password: 'secret1' }); return { token: d.token, uid: d.user.uid, name }; };
+const signup = async (username, name) => { const [, d] = await call('auth/signup', { username, name, password: 'quiet-river-42' }); return { token: d.token, uid: d.user.uid, name }; };
 const K = await signup('kunik', 'Kunik'), B = await signup('bob', 'Bob'), E = await signup('eve', 'Eve');
 await call('group/create', { room: 'floor', title: 'Floor', type: 'open' }, K); await call('poll', { room: 'floor' }, B);
 let s, d;

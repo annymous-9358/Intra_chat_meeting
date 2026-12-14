@@ -5,7 +5,7 @@ const m = new Map();
 const store = { list: async p => [...m.keys()].filter(k => k.startsWith(p)), get: async k => structuredClone(m.get(k) ?? null), set: async (k, v) => { m.set(k, structuredClone(v)); }, del: async k => { m.delete(k); }, setFile: async () => {}, getFile: async () => null, delFile: async () => {} };
 const hdr = u => ({ authorization: 'Bearer ' + u.token, 'x-chat-device': (u.uid + 'a'.repeat(40)).slice(0, 32).replace(/[^a-f0-9]/g, 'b') });
 const call = async (route, body = {}, u, origin = 'https://chat.example') => { const r = await handle(new Request(origin + '/api/' + route, { method: 'POST', headers: u ? hdr(u) : {}, body: JSON.stringify({ room: 'general', ...body }) }), store, {}); return [r.status, await r.json()]; };
-const signup = async (un, name) => { const [, d] = await call('auth/signup', { username: un, name, password: 'secret1' }); return { token: d.token, uid: d.user.uid }; };
+const signup = async (un, name) => { const [, d] = await call('auth/signup', { username: un, name, password: 'quiet-river-42' }); return { token: d.token, uid: d.user.uid }; };
 const K = await signup('kunik', 'Kunik'), H = await signup('himanshu', 'Himanshu');
 await call('privacy/pin', { pin: '2468' }, K);
 // --- Android-style key: sign the raw challenge ---

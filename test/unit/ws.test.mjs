@@ -6,7 +6,7 @@ const store = { list: async p => [...m.keys()].filter(k => k.startsWith(p)), get
 const events = [];
 let opts = { pushSender: async () => {} };
 const call = async (route, body = {}, u) => { const r = await handle(new Request('https://x/api/' + route, { method: 'POST', headers: { authorization: 'Bearer ' + u.token, 'x-chat-device': 'w'.repeat(0) + 'a'.repeat(32) }, body: JSON.stringify(body) }), store, opts); return [r.status, await r.json()]; };
-const signup = async (un, name) => { const r = await handle(new Request('https://x/api/auth/signup', { method: 'POST', body: JSON.stringify({ username: un, name, password: 'secret1' }) }), store, opts); const d = await r.json(); return { token: d.token, uid: d.user.uid }; };
+const signup = async (un, name) => { const r = await handle(new Request('https://x/api/auth/signup', { method: 'POST', body: JSON.stringify({ username: un, name, password: 'quiet-river-42' }) }), store, opts); const d = await r.json(); return { token: d.token, uid: d.user.uid }; };
 const A = await signup('wsa', 'Kunik'), B = await signup('wsb', 'Sejal');
 await call('friends/request', { room: 'general', uid: B.uid }, A); await call('friends/respond', { room: 'general', uid: A.uid, accept: true }, B);
 const [, dm] = await call('friends/dm', { room: 'general', uid: B.uid }, A); const room = dm.room;

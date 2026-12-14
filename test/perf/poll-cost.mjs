@@ -19,7 +19,7 @@ const store = d1Adapter(db, null, { onQuery: () => calls++ });
 const call = async (path, body, token) => (await handle(new Request('http://x/api/' + path, { method: 'POST', headers: { 'content-type': 'application/json', ...(token ? { authorization: 'Bearer ' + token } : {}), 'x-chat-device': 'dev12345678' }, body: JSON.stringify(body) }), store, { maxWaitMs: 1, checkMs: 1 })).json();
 
 const users = [];
-for (let i = 0; i < 6; i++) users.push(await call('auth/signup', { username: 'perf' + i, name: 'Perf ' + i, password: 'secret1' }));
+for (let i = 0; i < 6; i++) users.push(await call('auth/signup', { username: 'perf' + i, name: 'Perf ' + i, password: 'quiet-river-42' }));
 const me = users[0], dms = [];
 for (let i = 1; i < 6; i++) {
   await call('friends/request', { uid: users[i].user.uid }, me.token);
