@@ -2312,3 +2312,29 @@ dialog.ai-live .ai-line.typing { opacity: .6; }
 .g-btn { display: flex; align-items: center; justify-content: center; gap: 10px; background: var(--surface); color: var(--text); border: 1px solid var(--line); font-weight: 600; } .g-btn svg { width: 20px; height: 20px; }
 .g-sheet .g-slot { display: flex; justify-content: center; min-height: 48px; padding: 12px 0 6px; } .g-sheet form { padding: 0; display: grid; gap: 10px; }
 @media (min-width: 768px) { .g-sheet { max-width: 420px; margin: auto; border-radius: 20px; } }
+/* Accounts on this device */
+.acct-list { margin: 0 16px 6px; border-radius: 14px; background: var(--surface); overflow: hidden; border: 1px solid var(--line); }
+.acct-row { display: flex; align-items: center; gap: 12px; width: 100%; padding: 10px 14px; border: 0; background: none; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+.acct-row + .acct-row { border-top: 1px solid var(--line); }
+.acct-row .avatar { width: 38px; height: 38px; font-size: 15px; } .acct-row .s-meta { flex: 1; min-width: 0; display: flex; flex-direction: column; } .acct-row .s-meta small { color: var(--muted); }
+.acct-row .acct-go { color: var(--brand-strong); font-weight: 600; font-size: 14px; }
+.acct-row .acct-badge { min-width: 22px; height: 22px; padding: 0 6px; border-radius: 11px; background: var(--brand); color: #fff; font-size: 12px; font-weight: 700; display: grid; place-items: center; }
+.acct-row.add .acct-plus { width: 38px; height: 38px; border-radius: 50%; display: grid; place-items: center; background: var(--brand-soft); color: var(--brand-strong); } .acct-row.add .acct-plus svg { width: 20px; height: 20px; }
+.nav-btn.acct-dot { position: relative; } .nav-btn.acct-dot::after { content: ''; position: absolute; top: 6px; right: calc(50% - 16px); width: 9px; height: 9px; border-radius: 50%; background: var(--brand); border: 2px solid var(--surface); }
+.login-accts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 14px; } .login-accts > small { width: 100%; }
+.acct-chip { display: inline-flex; align-items: center; gap: 8px; padding: 4px 12px 4px 4px; border-radius: 20px; border: 1px solid var(--line); background: var(--surface); color: var(--text); font: inherit; font-size: 14px; cursor: pointer; }
+.acct-chip .avatar { width: 28px; height: 28px; font-size: 12px; }
+/* Link a device */
+.link-phone-btn { display: flex; align-items: center; justify-content: center; gap: 8px; margin-top: 10px; background: var(--surface); color: var(--text); border: 1px solid var(--line); }
+.link-phone-btn svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; }
+.lk-title { margin: 0 0 8px; font-size: 20px; font-weight: 500; }
+.lk-steps { margin: 0 0 12px; padding-left: 20px; color: var(--muted); line-height: 1.7; font-size: 14px; }
+.lk-qr { width: 240px; max-width: 100%; aspect-ratio: 1; margin: 6px auto; display: grid; place-items: center; background: #fff; border-radius: 12px; padding: 8px; }
+.lk-qr svg { width: 100%; height: 100%; }
+.lk-code { text-align: center; letter-spacing: .02em; } .lk-status { text-align: center; min-height: 1.4em; font-weight: 600; } .lk-status.ok { color: var(--brand-strong); } .lk-status.bad { color: #e5484d; }
+.lk-scan video { width: 100%; border-radius: 14px; background: #000; aspect-ratio: 1; object-fit: cover; margin: 8px 0 12px; }
+@media (min-width: 900px) {
+  .auth-wrap.two { max-width: 920px; display: grid; grid-template-columns: 1fr 1fr; gap: 20px; align-items: start; }
+  .auth-wrap.two .login-brand { grid-column: 1 / -1; }
+}
+@media (min-width: 768px) { .lk-sheet, .lk-scan { max-width: 440px; margin: auto; border-radius: 20px; } }

@@ -25,6 +25,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(RingPlugin.class);       // the incoming-call screen's ringtone (the phone's own)
         registerPlugin(AppUpdatePlugin.class);  // in-app updates (download the new APK, open the installer)
         registerPlugin(SecurePlugin.class);     // blocks screenshots in chats that ask for it, and in view-once media
+        registerPlugin(QrScanPlugin.class);     // "Link a device": scan the website's QR code
         registerPlugin(GoogleSignInPlugin.class); // "Continue with Google" with Android's own account picker
         super.onCreate(savedInstanceState);
         takeRoom(getIntent());

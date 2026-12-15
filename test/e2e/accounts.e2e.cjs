@@ -36,7 +36,7 @@ run(async browser => {
   expect(/Sent requests[\s\S]*Chen/.test(await A.textContent('#friendsBody')), 'Add friend → moves to sent requests');
   // signed-in devices + another sign-in
   const A2 = await phone(browser); await A2.goto(URL); await A2.fill('#username', 'asha' + RUN); await A2.fill('#password', 'quiet-river-42'); await A2.click('#loginBtn'); await A2.waitForSelector('#app:not(.hidden)', { timeout: 15000 }).catch(async e => { console.log('second-device sign-in did not finish: err=', await A2.textContent('#err'), 'user=', await A2.inputValue('#username'), 'mode=', await A2.textContent('#loginBtn')); throw e; });
-  await A.click('.nav-btn[data-tab=settings]'); await A.click('.set-row:has-text("Signed-in devices")'); await A.waitForSelector('.devices-sheet[open]');
+  await A.click('.nav-btn[data-tab=settings]'); await A.click('.set-row:has-text("Linked devices")'); await A.waitForSelector('.devices-sheet[open]');
   expect((await A.locator('.dev-row').count()) === 2 && /This device/.test(await A.textContent('.dev-row >> nth=0')), 'Settings lists both signed-in devices');
   await A.screenshot({ path: OUT + '/devices.png' });
   await A.click('.dev-row >> nth=1 >> button:has-text("Sign out")'); await A.waitForTimeout(700);

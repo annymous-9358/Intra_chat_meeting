@@ -1,5 +1,5 @@
 /* Intra Chat service worker: offline app shell + WhatsApp-style push notifications */
-const CACHE = 'intra-chat-v97';
+const CACHE = 'intra-chat-v98';
 const SHELL = ['/', '/index.html', '/app.css', '/app.js', '/manifest.webmanifest', '/logo.svg', '/favicon.ico', '/icons/icon-192.png', '/icons/badge-96.png'];
 
 self.addEventListener('install', e => {
@@ -104,13 +104,14 @@ async function showMessage(d) {
 
 self.addEventListener('notificationclick', e => {
   e.notification.close();
-  let { url = '/', room, key, audio, act: dataAct, direct, nav, call } = e.notification.data || {};
+  let { url = '/', room, key, audio, act: dataAct, direct, nav, call, uid } = e.notification.data || {};
+  const as = uid ? '/?as=' + uid + (url.includes('#') ? '#' + url.split('#')[1] : '') : url;   // which account it's for (phones with several)
   if (call) url = url.replace('&a=0', e.action === 'answer' ? '&a=1' : e.action === 'decline' ? '&a=2' : '&a=0');      // a call: answer / decline / ringing screen
   if (nav) {                       // open the linked screen (profile, 1:1 chat, story…)
     e.waitUntil((async () => {
       const wins = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
       const win = wins.find(c => new URL(c.url).origin === location.origin);
-      if (win) { await win.focus(); win.postMessage({ type: 'nav', url }); } else await self.clients.openWindow(url);
+      if (win) { await win.focus(); win.postMessage({ type: 'nav', url, uid }); } else await self.clients.openWindow(as);
     })());
     return;
   }
@@ -118,8 +119,8 @@ self.addEventListener('notificationclick', e => {
   e.waitUntil((async () => {
     const wins = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
     const win = wins.find(c => new URL(c.url).origin === location.origin);
-    if (win) { await win.focus(); win.postMessage({ type: 'open', room, act, key }); }
-    else await self.clients.openWindow(act === 'open' || direct ? url : `${url}?a=${act}&k=${encodeURIComponent(key || '')}`);
+    if (win) { await win.focus(); win.postMessage({ type: 'open', room, act, key, uid }); }
+    else await self.clients.openWindow(act === 'open' || direct ? as : `${as}?a=${act}&k=${encodeURIComponent(key || '')}`);
     await updateBadge();
   })());
 });

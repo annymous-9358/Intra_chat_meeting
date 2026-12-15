@@ -115,9 +115,80 @@ function deviceSecret() {
   return s;
 }
 
+/* ---------------- Several accounts on one device (like WhatsApp) ---------------- */
+// The account in use keeps its data in the normal ic-* keys; each other account's data is parked in one blob
+// (ic-acct:<uid>). Switching parks the current one, unparks the other and reloads, so nothing from one account can
+// show up in another. Device settings (theme, app lock, this device's id…) are shared by every account.
+const ACCT_MAX = 5;
+const DEVICE_KEYS = new Set(['ic-device', 'ic-theme', 'ic-style', 'ic-applock', 'ic-sfx-off', 'ic-wk-auto', 'ic-wk-save', 'ic-wk-closed', 'ic-upd-skip', 'ic-getapp-skip',
+  'ic-privacy', 'ic-nb-dismissed', 'ic-wall', 'ic-wall-img', 'ic-wall-dim', 'ic-ai-speak', 'ic-ai-to', 'ic-accts', 'ic-adding']);
+const acctKey = k => !!k && k.startsWith('ic-') && !DEVICE_KEYS.has(k) && !k.startsWith('ic-acct:');
+const accts = () => store.json('ic-accts', []).filter(a => a && /^[a-f0-9]{24}$/.test(a.uid));
+const liveUid = () => { try { return JSON.parse(store.get('ic-user') || '{}').uid || null; } catch { return null; } };
+function acctKeys() { const out = []; try { for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (acctKey(k)) out.push(k); } } catch {} return out; }
+// put the account in use away (its data into its blob) and leave the device with no account in use
+function acctPark() {
+  const uid = liveUid(), ks = acctKeys();
+  if (uid && store.get('ic-token')) {
+    const blob = {}; for (const k of ks) blob[k] = store.get(k);
+    try { localStorage.setItem('ic-acct:' + uid, JSON.stringify(blob)); }
+    catch { delete blob['ic-rc']; for (const k of Object.keys(blob)) if (/^ic-(ch|fun|cgt):/.test(k)) delete blob[k]; store.setJson('ic-acct:' + uid, blob); }   // full storage: keep the essentials
+  }
+  for (const k of ks) store.del(k);
+}
+function acctUnpark(uid) {
+  const blob = store.json('ic-acct:' + uid, null); if (!blob) return false;
+  for (const [k, v] of Object.entries(blob)) if (acctKey(k) && typeof v === 'string') store.set(k, v);
+  store.del('ic-acct:' + uid); return true;
+}
+// A notification for another account on this device was tapped (?as=<uid>): use that account before anything loads
+{ const as = new URLSearchParams(location.search).get('as');
+  if (as && /^[a-f0-9]{24}$/.test(as) && as !== liveUid() && store.get('ic-acct:' + as)) { acctPark(); acctUnpark(as); }
+  if (as) history.replaceState(null, '', location.pathname + location.hash); }
+
 // The signed-in account (filled in after sign-in) and this browser's device id
 const me = { uid: null, username: '', name: '', token: store.get('ic-token') || '', device: deviceSecret() };
 for (const k of ['ic-pw', 'ic-keys', 'ic-name']) store.del(k);   // from before accounts existed
+// remember (or refresh) this account in the device's list
+function acctRemember() {
+  if (!me.uid || !me.token) return;
+  const list = accts(), e = { uid: me.uid, username: me.username, name: me.name, photo: me.photo || null };
+  const i = list.findIndex(a => a.uid === me.uid);
+  if (i >= 0) { if (JSON.stringify(list[i]) === JSON.stringify(e)) return; list[i] = e; } else list.push(e);
+  store.setJson('ic-accts', list);
+}
+// switch to another account on this device (then open `hash`, e.g. the chat a notification was about)
+function acctSwitch(uid, hash = '') {
+  if (uid === me.uid || !store.get('ic-acct:' + uid)) return false;
+  acctPark(); acctUnpark(uid);
+  location.replace(location.pathname + (hash || ''));
+  return true;
+}
+// how many chats have unread messages in the other accounts (Settings and a dot on the Settings tab)
+const acctUnread = {};
+async function acctCheckUnread() {
+  const others = accts().filter(a => a.uid !== me.uid);
+  await Promise.all(others.map(async a => {
+    const blob = store.json('ic-acct:' + a.uid, null); if (!blob?.['ic-token']) return;
+    let reads = {}; try { reads = JSON.parse(blob['ic-read'] || '{}'); } catch {}
+    try {
+      const r = await fetch('/api/rooms', { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + blob['ic-token'], 'x-chat-device': me.device }, body: JSON.stringify({ room: 'general', reads }) });
+      if (r.status === 401) { acctUnread[a.uid] = 0; return; }
+      const d = await r.json(); acctUnread[a.uid] = (d.rooms || []).filter(x => x.unread > 0 && !x.hidden).length;
+    } catch {}
+  }));
+  const any = Object.values(acctUnread).some(n => n > 0);
+  document.querySelector('.nav-btn[data-tab=settings]')?.classList.toggle('acct-dot', any);
+  if (currentTab === 'settings') renderSettings();
+}
+async function acctAdd() {
+  if (accts().length >= ACCT_MAX) return popup({ icon: 'users', title: 'Five accounts already', text: `You can use up to ${ACCT_MAX} accounts on one device. Sign out of one first.`, ok: 'OK', cancel: '' });
+  const ok = await popup({ icon: 'userPlus', title: 'Add an account?', text: 'Sign in to (or create) another account. You can switch between them in Settings, and you get notifications for all of them.', ok: 'Add account' });
+  if (!ok) return;
+  store.set('ic-adding', me.uid); acctPark(); location.replace(location.pathname);
+}
+// signing in while adding: if this account was here before, bring back its saved data
+function acctArrive(uid) { store.del('ic-adding'); if (store.get('ic-acct:' + uid)) acctUnpark(uid); }
 const isMine = m => !!m && (m.uid ? m.uid === me.uid : m.name === me.name);
 const lastRead = store.json('ic-read', {});          // room -> newest message key seen, for unread dots
 let rooms = [], current = null;
@@ -302,6 +373,7 @@ function linkIntent() {
   if (h === '#/walkie') return { room: store.get('ic-room') || 'general', act: 'walkie' };
   if (h === '#/new') return { act: 'new' };
   { const m = h.match(/^#\/reset\/([a-f0-9]{18})$/); if (m) return { act: 'reset', id: m[1] }; }
+  { const m = h.match(/^#\/link\/([a-f0-9]{16})$/); if (m) return { act: 'link', id: m[1] }; }
   if (h.startsWith('#/security')) return { act: 'security', sid: new URLSearchParams(h.split('?')[1] || '').get('s') };
   { const m = h.match(/^#\/f\/([A-Za-z0-9]{8})$/); if (m) return { act: 'finvite', code: m[1] }; }
   if (h === '#/friends') return { act: 'friends' };
@@ -329,6 +401,7 @@ function navTo(url) {
 function runIntent(intent) {
   if (!intent) return;
   if (intent.act === 'reset') { history.replaceState(history.state, '', location.pathname); resetAsked.delete(intent.id); return checkResetRequest(intent.id); }
+  if (intent.act === 'link') { history.replaceState(history.state, '', location.pathname); setTab('settings'); return linkDevice(intent.id); }
   if (intent.act === 'security') { history.replaceState(history.state, '', location.pathname); setTab('settings'); return openDevices(intent.sid); }
   if (intent.act === 'finvite') { history.replaceState(history.state, '', location.pathname); store.set('ic-finv', intent.code); return acceptFriendInvite(); }
   if (intent.act === 'new') { history.replaceState(history.state, '', location.pathname); return openNewGroup(); }
@@ -406,6 +479,8 @@ function setAuthMode(mode) {
   $('welcomeTitle').textContent = inv ? 'You’re invited to a group' : signup ? 'Create your account' : 'Welcome back';
   $('welcomeText').textContent = inv ? (signup ? 'Create an account and you’ll go straight into the chat.' : 'Sign in and you’ll go straight into the chat.')
     : signup ? 'Pick a username and the name people will see.' : 'Sign in to your Intra Chat account.';
+  paintLoginAccounts(); paintLinkOption();
+  if (store.get('ic-adding') && !inv && !finvFrom) { $('welcomeTitle').textContent = 'Add an account'; $('welcomeText').textContent = signup ? 'Create another account to use on this device.' : 'Sign in to another account to use on this device.'; }
   if (!inv && finvFrom) { $('welcomeTitle').textContent = `${finvFrom.name} invited you`; $('welcomeText').textContent = signup ? `Create an account and you and @${finvFrom.username} will be friends straight away.` : `Sign in and you and @${finvFrom.username} will be friends straight away.`; }
   $('authSwitch').innerHTML = '';
   const b = document.createElement('button'); b.type = 'button'; b.className = 'link-btn'; b.textContent = signup ? 'Sign in' : 'Create an account';
@@ -432,8 +507,11 @@ $('loginForm').onsubmit = async e => {
   finally { $('loginBtn').disabled = false; }
 };
 function signedIn(d, welcome = false) {
+  if (liveUid() && liveUid() !== d.user.uid && store.get('ic-token')) acctPark();       // (never mix two accounts' data)
+  acctArrive(d.user.uid);
   me.token = d.token; store.set('ic-token', d.token);
   Object.assign(me, d.user); store.set('ic-user', JSON.stringify(d.user));
+  acctRemember();
   $('password').value = '';
   enterApp();
   if (welcome) toast(`Welcome, ${d.user.name}!`);
@@ -502,6 +580,122 @@ async function linkGoogle() {
   }
   try { const credential = await googleCredential(); if (!credential) return; me.account = (await api('auth/google', { credential, link: true })).account; renderSettings(); toast(`Linked to ${me.account.google.email} — you can now sign in with Google`); }
   catch (e) { toast(e.message); }
+}
+/* ---------------- Link a device (like WhatsApp Web) ----------------
+   Website: shows a QR code (and an 8-letter code). Phone app: Settings → Linked devices → Link a device → scan it,
+   confirm, and the website is signed in. A code lasts 2 minutes; the website gets a fresh one by itself. */
+let qrLoad = null;
+const loadQr = () => qrLoad ||= new Promise((res, rej) => { const sc = document.createElement('script'); sc.src = '/vendor/qrcode.js'; sc.onload = res; sc.onerror = () => { qrLoad = null; rej(new Error('QR code didn’t load')); }; document.head.append(sc); });
+const linkWeb = { id: null, secret: null, timer: 0, refresh: 0, rounds: 0, box: null };
+const linkSide = () => !nativeApp() && matchMedia('(min-width: 900px)').matches;
+function linkStop() { clearTimeout(linkWeb.timer); clearTimeout(linkWeb.refresh); linkWeb.id = null; }
+async function linkRender(box) {
+  linkStop(); linkWeb.box = box; box.replaceChildren();
+  box.append(el('h2', 'lk-title', 'Link with your phone'));
+  const steps = el('ol', 'lk-steps');
+  for (const t of ['Open Intra Chat on your phone', 'Go to Settings → Linked devices', 'Tap “Link a device” and point your phone at this screen']) steps.append(el('li', null, t));
+  const qr = el('div', 'lk-qr'), code = el('p', 'lk-code muted small'), st = el('p', 'lk-status');
+  box.append(steps, qr, code, st);
+  const fresh = async () => {
+    if (linkWeb.box !== box || !box.isConnected || box.closest('.hidden')) return linkStop();
+    if (++linkWeb.rounds > 5) { qr.replaceChildren(); const b = el('button', 'btn small', 'Show a new QR code'); b.type = 'button'; b.onclick = () => { linkWeb.rounds = 0; fresh(); }; qr.append(b); code.textContent = ''; st.textContent = ''; return; }
+    try {
+      const [d] = await Promise.all([api('auth/link-start'), loadQr()]);
+      Object.assign(linkWeb, { id: d.id, secret: d.secret });
+      const q = window.qrcode(0, 'M'); q.addData(d.url); q.make();
+      qr.innerHTML = q.createSvgTag({ cellSize: 5, margin: 2, scalable: true }); qr.querySelector('svg')?.setAttribute('aria-label', 'QR code to link this device');
+      code.textContent = `Or type this code on your phone: ${d.code.slice(0, 4)}-${d.code.slice(4)}`; st.textContent = ''; st.className = 'lk-status';
+      clearTimeout(linkWeb.refresh); linkWeb.refresh = setTimeout(fresh, d.expiresIn - 5000);
+      poll();
+    } catch (e) { st.textContent = e.message; clearTimeout(linkWeb.refresh); linkWeb.refresh = setTimeout(fresh, 10_000); }
+  };
+  const poll = () => {
+    clearTimeout(linkWeb.timer);
+    linkWeb.timer = setTimeout(async () => {
+      if (!linkWeb.id || linkWeb.box !== box || !box.isConnected || box.closest('.hidden')) return;
+      const id = linkWeb.id;
+      try {
+        const d = await api('auth/link-status', { id, secret: linkWeb.secret }); if (id !== linkWeb.id) return;
+        if (d.status === 'linked') { linkStop(); box.closest('dialog')?.close(); signedIn(d); toast(`Linked — signed in as @${d.user.username}`); return; }
+        if (d.status === 'scanned') { st.textContent = 'Scanned — confirm on your phone…'; st.className = 'lk-status ok'; }
+        if (d.status === 'denied') { st.textContent = 'Linking was cancelled on the phone.'; st.className = 'lk-status bad'; return fresh(); }
+        if (d.status === 'expired') return fresh();
+      } catch {}
+      poll();
+    }, 2000);
+  };
+  fresh();
+}
+// the website's sign-in screen: the QR beside the form on a computer, behind a button on a phone-sized screen
+function paintLinkOption() {
+  const show = !nativeApp() && authMode === 'login' && !$('login').classList.contains('hidden');
+  $('linkPhoneBtn').classList.toggle('hidden', !show || linkSide());
+  const side = show && linkSide();
+  $('linkCard').classList.toggle('hidden', !side); document.querySelector('.auth-wrap')?.classList.toggle('two', side);
+  if (side && linkWeb.box !== $('linkCard')) { linkWeb.rounds = 0; linkRender($('linkCard')); }
+  if (!side && linkWeb.box === $('linkCard')) linkStop();
+}
+$('linkPhoneBtn').onclick = () => {
+  const dlg = el('dialog', 'sheet lk-sheet'); dlg.setAttribute('aria-label', 'Link with your phone');
+  const inner = el('div', 'sheet-inner'); const head = el('header', 'sheet-head'); const x = el('button', 'icon-btn'); x.type = 'button'; x.setAttribute('aria-label', 'Close'); x.innerHTML = svgFor('x'); x.onclick = () => dlg.close();
+  head.append(x); const box = el('div', 'lk-box'); inner.append(head, box); dlg.append(inner);
+  document.body.append(dlg); dlg.addEventListener('close', () => { if (linkWeb.box === box) linkStop(); dlg.remove(); }); dlg.showModal();
+  linkWeb.rounds = 0; linkRender(box);
+};
+addEventListener('resize', () => { if (!$('login').classList.contains('hidden')) paintLinkOption(); });
+
+/* On the phone: scan (or type) the website's code and confirm */
+async function scanLinkCode() {
+  if (nativeApp()) {
+    try { return (await window.Capacitor.nativePromise('QrScan', 'scan')).text; }
+    catch (e) { if (e.code === 'cancelled' || /cancel/i.test(e.message)) return null; }       // (older app versions: no scanner — type the code)
+  } else if ('BarcodeDetector' in window) {
+    const r = await cameraScan(); if (r !== undefined) return r;
+  }
+  return typeLinkCode();
+}
+async function typeLinkCode() {
+  let v = null;
+  const ok = await popup({ icon: 'link', title: 'Type the code', text: 'Type the 8-letter code shown under the QR code on the computer.', ok: 'Next',
+    input: { placeholder: 'ABCD-EFGH', maxLength: 9, required: true, requiredMsg: 'Type the code' }, onConfirm: async x => { v = x; return null; } });
+  return ok === null ? null : v;
+}
+// the browser's own barcode reader (Chrome on Android): a camera view that closes once it reads a QR code
+function cameraScan() {
+  return new Promise(async res => {
+    let stream; try { stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } }); } catch { return res(undefined); }
+    const det = new window.BarcodeDetector({ formats: ['qr_code'] });
+    const dlg = el('dialog', 'sheet lk-scan'); const inner = el('div', 'sheet-inner');
+    const head = el('header', 'sheet-head'); head.append(el('h2', null, 'Scan the QR code'));
+    const v = el('video'); v.playsInline = true; v.muted = true; v.srcObject = stream;
+    const typed = el('button', 'btn block', 'Type the code instead'); typed.type = 'button';
+    let out; typed.onclick = () => { out = undefined; dlg.close(); };
+    inner.append(head, el('p', 'muted small', 'Point your phone at the QR code on the computer screen.'), v, typed); dlg.append(inner);
+    document.body.append(dlg); dlg.showModal(); out = null; await v.play().catch(() => {});
+    let live = true;
+    const tick = async () => { if (!live) return; try { const c = await det.detect(v); if (c[0]?.rawValue) { out = c[0].rawValue; return dlg.close(); } } catch {} setTimeout(tick, 250); };
+    dlg.addEventListener('close', () => { live = false; stream.getTracks().forEach(t => t.stop()); dlg.remove(); res(out); });
+    tick();
+  });
+}
+async function linkDevice(given = null) {
+  const text = given || await scanLinkCode(); if (!text) return;
+  let info; try { info = await api('auth/link-info', { code: text }); } catch (e) { return popup({ icon: 'link', title: 'Couldn’t link', text: e.message, ok: 'OK', cancel: '' }); }
+  const yes = await popup({ icon: 'link', title: 'Link this device?', text: `${info.label}${info.where ? ' · ' + info.where : ''} will be signed in as @${me.username} and can read and send your messages.\n\nOnly link a computer you’re using right now.`, ok: 'Link device' });
+  try { await api('auth/link-approve', { id: info.id, approve: !!yes }); if (yes) toast(`${info.label} is linked`); } catch (e) { toast(e.message); }
+}
+// sign-in screen: the other accounts on this device (switch back, or cancel adding one)
+function paintLoginAccounts() {
+  let box = $('loginAccts');
+  if (!box) { box = el('div', 'login-accts'); box.id = 'loginAccts'; $('authSwitch').after(box); }
+  const list = accts().filter(a => store.get('ic-acct:' + a.uid));
+  box.replaceChildren(); box.classList.toggle('hidden', !list.length); if (!list.length) return;
+  box.append(el('small', 'muted', store.get('ic-adding') ? 'Or go back to' : 'Accounts on this device'));
+  for (const a of list) {
+    const b = el('button', 'acct-chip'); b.type = 'button'; const av = el('span', 'avatar'); paintAvatar(av, a.name, { photo: a.photo });
+    b.append(av, el('span', null, '@' + a.username)); b.onclick = () => { store.del('ic-adding'); acctPark(); acctUnpark(a.uid); location.replace(location.pathname); };
+    box.append(b);
+  }
 }
 /* ---------------- Forgot password ---------------- */
 // 1) approve on a phone that's signed in (it gets a notification), then set a new password here;
@@ -639,7 +833,7 @@ function sessionExpired() {
   showLogin('Your session ended — please sign in again.');
 }
 function enterApp() {
-  expiredShown = false;
+  expiredShown = false; linkStop();
   $('login').classList.add('hidden'); $('app').classList.remove('hidden');
   if (appLockOn() && !appLockShown) showAppLock();          // app lock: ask on every start
   paintMe();
@@ -656,7 +850,7 @@ function enterApp() {
     if (document.hidden || Date.now() - listAt < LIST_EVERY() - 1000) return; listAt = Date.now();
     if (!current) refreshRooms(); loadFriends(); if (currentTab === 'friends') loadNearby(); if (Date.now() - storiesAt > (inbox.live ? 120_000 : 60_000)) loadStories();
   }, 15000);
-  inboxConnect();
+  inboxConnect(); if (accts().length > 1) { acctCheckUnread(); }
   loadStories();
   setupServiceWorker(); updateNotifBanner(); loadFriends(); renderSettings(); paintMeStory(); loadPrivacy(); checkAppUpdate(); obFlush(); acceptFriendInvite(); checkResetRequest(); api('auth/me').then(d => { me.account = d.account; googleSetup(); paintRecoveryBanner(); }).catch(() => {}); loadAiSettings().then(() => { if ($('settingsBody')?.childElementCount) renderSettings(); });
   if (nativeApp()) { setupNativePush(); configureStepSync(); configureNativeWalkie(); }
@@ -714,7 +908,9 @@ async function openDevices(flag = null) {
   const paint = () => {
     const inner = el('div', 'sheet-inner'); dlg.replaceChildren(inner);
     const head = el('header', 'sheet-head'); const x = el('button', 'icon-btn'); x.type = 'button'; x.setAttribute('aria-label', 'Close'); x.innerHTML = svgFor('x'); x.onclick = () => dlg.close();
-    head.append(el('h2', null, 'Signed-in devices'), x); inner.append(head);
+    head.append(el('h2', null, 'Linked devices'), x); inner.append(head);
+    const lk = el('button', 'btn primary block', 'Link a device'); lk.type = 'button'; lk.onclick = () => { dlg.close(); linkDevice(); };
+    inner.append(el('p', 'muted small', 'Open the Intra Chat website on a computer and scan its QR code to sign in there.'), lk);
     inner.append(el('p', 'muted small', 'If you see a device you don’t recognise, sign it out and change your password. Devices unused for 90 days are signed out automatically.'));
     for (const sx of list) {
       const r = el('div', 'dev-row' + (sx.id === flag ? ' flag' : '')); r.append(icoEl(/app|Android|iPhone/.test(sx.label) ? 'phone' : 'settings', 'dev-ic'));
@@ -750,12 +946,18 @@ async function changePassword() {
   if (ok2 !== null) toast('Password changed');
 }
 async function signOut(force = false) {
-  const yes = force || await popup({ icon: '👋', title: 'Sign out?', text: 'You can sign in again on any device with your username and password.', ok: 'Sign out', danger: true });
+  const others = accts().filter(a => a.uid !== me.uid && store.get('ic-acct:' + a.uid));
+  const yes = force || await popup({ icon: '👋', title: `Sign out of @${me.username}?`, text: others.length ? `You’ll switch to @${others[0].username}. You can sign in to this account again any time.` : 'You can sign in again on any device with your username and password.', ok: 'Sign out', danger: true });
   if (!yes) return;
-  await disableNotifications(true);
-  if (nativeApp()) { await api('push/native/remove').catch(() => {}); stepSyncCall('stop').catch(() => {}); window.Capacitor.nativePromise('Walkie', 'clear').catch(() => {}); store.del('ic-wk-closed'); }
+  if (others.length) { try { await api('push/unsubscribe'); } catch {} }   // the other accounts keep this device's notifications
+  else await disableNotifications(true);
+  if (nativeApp()) { await api('push/native/remove').catch(() => {}); if (!others.length) { stepSyncCall('stop').catch(() => {}); window.Capacitor.nativePromise('Walkie', 'clear').catch(() => {}); store.del('ic-wk-closed'); } }
   try { await api('auth/logout'); } catch {}
-  inboxClose(); me.token = ''; store.del('ic-token'); store.del('ic-user'); roomCache.clear(); store.del('ic-rc');
+  const gone = me.uid;
+  inboxClose(); me.token = '';
+  for (const k of acctKeys()) store.del(k);          // this account's data leaves the device
+  store.setJson('ic-accts', accts().filter(a => a.uid !== gone)); roomCache.clear();
+  if (others.length) { acctUnpark(others[0].uid); location.replace(location.pathname); return; }
   history.replaceState(history.state, '', location.pathname);
   setTab('chats'); showLogin();
 }
@@ -2240,6 +2442,7 @@ async function setupServiceWorker() {
   try {
     swReg = await navigator.serviceWorker.register('/sw.js');
     navigator.serviceWorker.addEventListener('message', e => {
+      if (e.data?.uid && e.data.uid !== me.uid && acctSwitch(e.data.uid, e.data.type === 'nav' ? '#' + String(e.data.url).split('#')[1] : `#/g/${e.data.room}`)) return;   // for another account on this device
       if (e.data?.type === 'open' && e.data.room) runIntent({ room: e.data.room, act: e.data.act || 'open', key: e.data.key });
       if (e.data?.type === 'nav' && e.data.url) navTo(e.data.url);
       if (e.data?.type === 'call') showIncoming(callFromPush(e.data.call));
@@ -2780,7 +2983,7 @@ function setTab(tab) {
   if (tab !== 'chats' && !layerLive(tabLayer)) tabLayer = pushLayer(() => setTab('chats'));
   if (tab === 'chats') dropLayer(tabLayer);
   if (tab === 'friends') { loadFriends(); loadNearby(true); if (finePointer) $('friendSearch').focus(); }
-  if (tab === 'settings') renderSettings();
+  if (tab === 'settings') { renderSettings(); if (accts().length > 1) acctCheckUnread(); }
   if (tab === 'challenges') { if (chView.id && !layerLive(chView.layer)) chView.id = null; chView.id ? openChallenge(chView.id) : loadChallenges(); }
 }
 for (const b of document.querySelectorAll('.nav-btn')) b.onclick = () => setTab(b.dataset.tab);
@@ -3052,6 +3255,19 @@ function renderSettings() {
   av.append(cam);
   prof.append(av, el('h2', null, me.name), el('span', 'muted', '@' + me.username));
   body.append(prof);
+  // Accounts on this device: switch (with their unread chats) or add another
+  { const others = accts().filter(a => a.uid !== me.uid && store.get('ic-acct:' + a.uid));
+    const box = el('div', 'acct-list');
+    for (const a of others) {
+      const b = el('button', 'acct-row'); b.type = 'button'; b.onclick = () => acctSwitch(a.uid);
+      const av2 = el('div', 'avatar'); paintAvatar(av2, a.name, { photo: a.photo });
+      const m = el('div', 's-meta'); m.append(el('b', null, a.name), el('small', null, '@' + a.username));
+      const n = acctUnread[a.uid]; b.append(av2, m); if (n) b.append(el('span', 'acct-badge', n > 99 ? '99+' : String(n)));
+      b.append(el('span', 'acct-go', 'Switch')); box.append(b);
+    }
+    const add = el('button', 'acct-row add'); add.type = 'button'; add.onclick = acctAdd;
+    add.append(icoEl('userPlus', 'acct-plus'), el('div', 's-meta', 'Add account')); box.append(add);
+    body.append(box); }
   const row = (icon, title, sub, fn, cls = '') => { const b = el('button', 'set-row ' + cls); b.type = 'button'; b.onclick = fn; const m = el('div', 's-meta'); m.append(el('b', null, title)); if (sub) m.append(el('small', null, sub)); b.append(icoEl(icon, 's-ico'), m); body.append(b); };
   body.append(el('h3', 'sec-title', 'Profile'));
   row('🙂', 'Name', me.name, editName);
@@ -3096,8 +3312,8 @@ function renderSettings() {
   if (googleCfg) row('link', 'Google account', me.account?.google ? `Linked · ${me.account.google.email}` : 'Link Google to sign in with one tap (also a way back in if you forget your password)', linkGoogle);
   if (me.account && !me.account.hasPassword) row('🔑', 'Set a password', 'You sign in with Google — add a password to sign in with your username too', setFirstPassword);
   row('key', 'Recovery codes', me.account?.recoverySet ? `${me.account.recoveryLeft} of 8 left — for when you forget your password` : 'Not set up — lets you reset your password without your phone', () => openRecoveryCodes());
-  row('phone', 'Signed-in devices', 'See where you’re signed in and sign out devices you don’t know', () => openDevices());
-  row('🚪', 'Sign out', null, signOut, 'danger');
+  row('phone', 'Linked devices', 'Use Intra Chat on a computer, see where you’re signed in, sign out devices', () => openDevices());
+  row('🚪', 'Sign out', null, () => signOut(), 'danger');
   body.append(el('p', 'muted small empty-note', 'Intra Chat · chats with friends are private to the two of you'));
 }
 async function chooseTheme() {
@@ -3316,6 +3532,7 @@ $('emojiBtn').onclick = () => {
 let profiles = {}, profWant = new Set(), profTimer = null;
 setInterval(() => { profiles = {}; }, 10 * 60_000);          // pick up new photos now and then
 function paintMe() {
+  acctRemember();
   paintAvatar($('meAvatar'), me.name, { photo: me.photo });
   $('meName').textContent = `${me.name} · @${me.username}`;
 }
@@ -4152,6 +4369,7 @@ async function setupNativePush(ask = true) {
       });
       window.Capacitor.addListener('PushNotifications', 'pushNotificationActionPerformed', a => {
         const d = a?.notification?.data || {};
+        if (d.uid && d.uid !== me.uid && acctSwitch(d.uid, d.type === 'message' && d.room ? `#/g/${d.room}` : d.url?.startsWith('/#/') ? d.url.slice(1) : '')) return;   // for another account on this device
         if (d.type === 'message' && d.room) runIntent({ room: d.room, act: 'open', key: d.key || null });
         else if (d.url && d.url.startsWith('/#/')) navTo(d.url);
       });
@@ -7799,7 +8017,7 @@ applyTheme();
 (async () => {
   setAuthMode(linkedRoom() || store.get('ic-finv') ? 'signup' : 'login'); if (!me.token) paintFriendInvite(); googleSetup();
   try { Object.assign(me, JSON.parse(store.get('ic-user') || '{}')); } catch {}
-  if (!me.token) { $('login').classList.remove('hidden'); setTimeout(() => $('username').focus(), 50); return; }
+  if (!me.token) { $('login').classList.remove('hidden'); paintLinkOption(); setTimeout(() => $('username').focus(), 50); return; }
   enterApp();                                   // optimistic: show the app straight away
   try { const d = await api('auth/me'); Object.assign(me, d.user); me.account = d.account; store.set('ic-user', JSON.stringify(d.user)); paintMe(); renderSettings(); }
   catch (e) { if (e.code !== 'auth') { /* offline: keep going */ } }

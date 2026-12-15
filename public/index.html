@@ -49,6 +49,7 @@
         <label class="field"><span>Password</span>
           <div class="pw-wrap"><input id="password" type="password" maxlength="128" required autocomplete="current-password" placeholder="Your password" enterkeyhint="go"><button type="button" class="pw-eye" aria-label="Show password">Show</button></div></label>
         <p class="field-hint signup-only hidden muted small">Username: 3–20 letters, numbers, dots or underscores. Password: at least 8 characters.</p>
+        <button type="button" class="btn block link-phone-btn hidden" id="linkPhoneBtn"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3zM20 14v.01M14 20h.01M17 17h4v4"/></svg><span>Link with your phone (QR code)</span></button>
         <p class="forgot-row login-only"><button type="button" class="link-btn" id="forgotBtn">Forgot password?</button></p>
         <p id="err" class="error" role="alert"></p>
         <button class="btn primary block" id="loginBtn">Sign in</button>
@@ -60,6 +61,7 @@
           <li><span><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></span>Voice notes, walkie-talkie, GIFs and reactions</li>
         </ul>
       </form>
+      <section id="linkCard" class="login-card link-card hidden" aria-label="Link with your phone"></section>
     </div>
   </main>
 
