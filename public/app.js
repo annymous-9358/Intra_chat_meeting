@@ -574,6 +574,21 @@ async function checkResetRequest(id = null) {
   const yes = await popup({ icon: 'key', title: 'Reset your password?', text: `${r.label}${r.where ? ' · ' + r.where : ''} is asking to set a new password for @${me.username}.\n\nOnly approve if that’s you on another device right now.`, ok: 'Approve', cancel: 'Deny' });
   try { await api('auth/reset-decide', { id: r.id, approve: !!yes }); toast(yes ? 'Approved — set your new password on the other device' : 'Denied — your password stays the same'); } catch (e) { toast(e.message); }
 }
+// Save a small text file: the app writes it to the phone's Downloads (older app versions / phones: the share sheet,
+// to keep it in Files, Drive or Notes); a browser downloads it
+async function saveTextFile(name, text) {
+  if (nativeApp()) {
+    try { await window.Capacitor.nativePromise('IntraShare', 'saveText', { name, text }); return toast(`Saved to Downloads · ${name}`); }
+    catch (e) {
+      try { await window.Capacitor.nativePromise('IntraShare', 'share', { text }); toast('Choose where to keep it — Files, Drive or Notes'); }
+      catch { toast('Couldn’t save — use Copy codes instead'); }
+      return;
+    }
+  }
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type: 'text/plain' })); a.download = name; a.style.display = 'none';
+  document.body.append(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 4000);
+  toast('Downloaded · ' + name);
+}
 /* Recovery codes: 8 one-time codes to reset your password without your phone */
 // a gentle nudge at the top of the chat list until recovery codes are saved (or it's dismissed)
 function paintRecoveryBanner() {
@@ -604,7 +619,7 @@ async function openRecoveryCodes(fresh = false) {
   const grid = el('div', 'rc-grid'); for (const c of codes) grid.append(el('code', null, c));
   const txt = `Intra Chat recovery codes for @${me.username}\n(each works once)\n\n${codes.join('\n')}`;
   const copy = el('button', 'btn block', 'Copy codes'); copy.type = 'button'; copy.onclick = async () => { try { await navigator.clipboard.writeText(txt); toast('Codes copied'); } catch { toast('Copy didn’t work — write them down'); } };
-  const save = el('button', 'btn block', 'Download as a file'); save.type = 'button'; save.onclick = () => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([txt], { type: 'text/plain' })); a.download = `intra-chat-recovery-${me.username}.txt`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000); };
+  const save = el('button', 'btn block', nativeApp() ? 'Save to Downloads' : 'Download as a file'); save.type = 'button'; save.onclick = () => saveTextFile(`intra-chat-recovery-${me.username}.txt`, txt);
   const okb = el('button', 'btn primary block', 'I’ve saved them'); okb.type = 'button'; okb.onclick = () => dlg.close();
   inner.append(head, el('p', 'muted', 'Keep these somewhere safe (a notes app, a photo, or on paper). Each one resets your password once. This is the only time you’ll see them.'), grid, copy, save, okb);
   document.body.append(dlg); dlg.addEventListener('close', () => dlg.remove()); dlg.showModal();
